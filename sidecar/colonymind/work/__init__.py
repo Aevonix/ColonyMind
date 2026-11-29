@@ -61,12 +61,3 @@ def refresh_work(ledger, root_ids):
                                     (ident,)).rowcount > 0
     if changed:
         _store(str(ledger.db_path.parent)).schedule()
-
-
-def safe_refresh_work(ledger, root_ids):
-    """Optional projection failure never rejects committed source data."""
-    import logging
-    try:
-        refresh_work(ledger, root_ids)
-    except Exception:
-        logging.getLogger(__name__).exception('external work projection refresh pending')

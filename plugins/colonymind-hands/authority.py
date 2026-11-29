@@ -140,15 +140,43 @@ def _destination(value: str) -> str:
     return urlunsplit((parsed.scheme.lower(), host, parsed.path or "/", parsed.query, ""))
 
 
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _strings(item)
+
+
+def _raw_urls(args):
+    return [value.rstrip(".,)") for text in _strings(args)
+            for value in re.findall(r"(?:https?|ssh)://[^\s\"'<>\\]+", text)]
+
+
+def _has_unreadable_port(value: str) -> bool:
+    parsed = urlsplit(value)
+    if not parsed.scheme or not parsed.hostname:
+        return False
+    try:
+        parsed.port
+    except ValueError:
+        return True
+    return False
+
+
 def _urls(args):
     # Structured URLs and literal command URLs. Values are destinations, never
     # an assertion in a hand's final answer or brief.
-    return [_destination(value.rstrip(".,)")) for value in
-            re.findall(r"(?:https?|ssh)://[^\s\"'<>]+", canonical(args))]
+    return [_destination(value) for value in _raw_urls(args)]
 
 
 def _configured_class(args, config):
-    urls = _urls(args)
+    raw_urls = _raw_urls(args)
+    pairs = [(_destination(raw), _has_unreadable_port(raw)) for raw in raw_urls]
+    urls = [dest for dest, _ in pairs]
     text = canonical(args)
     for name, values in (("publishing", config.get("publish_targets", [])),
                          ("owner_account", config.get("owner_account_hosts", []))):
@@ -158,7 +186,14 @@ def _configured_class(args, config):
                 continue
             if "://" in configured:
                 root = _destination(configured).rstrip("/")
-                if any(value == root or value.startswith(root + "/") or value.startswith(root + "?") for value in urls):
+                p = urlsplit(configured)
+                portless_root = (urlunsplit((p.scheme.lower(), (p.hostname or "").lower().rstrip("."),
+                                             p.path or "/", p.query, "")).rstrip("/")
+                                 if p.scheme and p.hostname else root)
+                if any((value == root or value.startswith(root + "/") or value.startswith(root + "?"))
+                       or (unreadable and (value == portless_root or value.startswith(portless_root + "/")
+                                          or value.startswith(portless_root + "?")))
+                       for value, unreadable in pairs):
                     return name
             elif any(urlsplit(value).hostname == configured.lower().rstrip(".") for value in urls):
                 return name

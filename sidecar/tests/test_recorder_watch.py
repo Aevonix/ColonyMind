@@ -187,3 +187,27 @@ async def test_the_tick_tells_the_owner_and_the_digest_carries_the_line(fx):  # 
     digest = await fx.mind.outbox.build_digest(since=fx.now - timedelta(days=1), level=fx.mind.level)
     assert ("- Recorded: 3 checks (3 failed), 1 alert (1 open). Failed: 3 (3 check.mail). "
             "Still open: 1 alert.") in digest
+
+
+def test_settings_cache_skips_redundant_config_reads_until_file_changes(tmp_path, monkeypatch):
+    from colonymind import config as config_mod
+
+    monkeypatch.setenv("COLONYMIND_HOME", str(tmp_path))
+    monkeypatch.setattr(watch, "_SETTINGS_CACHE", None)
+    cfg_file = tmp_path / "colonymind.yaml"
+    cfg_file.write_text("recorder:\n  keep_days: 30\n", encoding="utf-8")
+    calls = []
+    real_load = config_mod.load_config
+
+    def counted_load(*args, **kwargs):
+        calls.append(1)
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(watch, "load_config", counted_load)
+    monkeypatch.setattr(watch, "_DEFAULT_LOAD_CONFIG", counted_load)
+    assert watch.settings()["keep_days"] == 30
+    assert watch.settings()["keep_days"] == 30
+    assert len(calls) == 1
+    cfg_file.write_text("recorder:\n  keep_days: 45\n  quiet_hours: 12\n", encoding="utf-8")
+    assert watch.settings()["keep_days"] == 45
+    assert len(calls) == 2

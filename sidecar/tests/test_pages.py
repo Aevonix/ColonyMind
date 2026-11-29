@@ -120,3 +120,11 @@ def test_a_model_that_gives_no_answer_leaves_the_page_due(ledger):
 
 def test_pages_are_one_stage_of_the_nightly_pass():
     assert "pages" in NIGHT_TASKS and callable(getattr(Consolidation, STAGES["pages"]))
+
+
+def test_self_conversation_reads_owner_turns_only_when_owner_configured(ledger, monkeypatch):
+    said(ledger, "turn-owner", OWNER, "Hi.", reply="I enjoy tea.")
+    said(ledger, "turn-guest", GUEST, "Hi.", reply="I enjoy rain.")
+    assert {turn_id for turn_id, _ in pages_night.conversation(ledger, store.SELF)} == {"turn-owner", "turn-guest"}
+    monkeypatch.setenv("COLONYMIND_OWNER_CONTACT_ID", OWNER)
+    assert pages_night.conversation(ledger, store.SELF) == [("turn-owner", "The agent said: I enjoy tea.")]

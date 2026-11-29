@@ -209,13 +209,6 @@ def _map_content(content: Any, change: Callable[[str], str]) -> Any:
     return blocks
 
 
-def seal_content(content: Any, *, scope: Scope, vault: Optional[Vault] = None,
-                 settings: Optional[SecretsSettings] = None, count: Optional[SealCount] = None,
-                 stage: Optional[Staged] = None, strict: bool = False) -> Any:
-    return _map_content(content, lambda text: seal_text(text, scope=scope, vault=vault, settings=settings,
-                                                        count=count, stage=stage, strict=strict))
-
-
 def _field(key: Any, text: str, change: Callable[[str], str]) -> str:
     """``text``, the string a mapping holds under ``key``, with ``change`` applied: to the string alone, and when
     that finds nothing, to the string read with its key as the serialized mapping showed them
@@ -445,4 +438,4 @@ def erasure_forms(content: Any, *, contact_id: str, vault: Optional[Vault] = Non
 
 __all__ = ["INPUT_STRUCTURE", "PROVENANCE_STRUCTURE", "STRUCTURAL_KEYS", "Scope", "SealCount", "Staged", "TurnSeal",
            "erasure_forms", "map_leaves", "map_message", "redact_sensitive_messages", "redact_sensitive_turn",
-           "seal_content", "seal_text", "unseal_content", "unseal_text"]
+           "seal_text", "unseal_content", "unseal_text"]

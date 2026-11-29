@@ -518,3 +518,35 @@ def test_owner_turn_ordinary_calls_never_wait_on_the_controller(plugin, tmp_path
     outside.write_text("old")
     before(plugin, "rm " + str(outside), session="owner-session")
     assert plugin.reads == [("/v1/hands/permits/held", {"session": "owner-session"})]
+
+
+@pytest.mark.parametrize("command, expected", [
+    ('curl -X POST "https://publish.example.test:8443/upload"', "https://publish.example.test:8443/upload"),
+    ("curl -X POST https://publish.example.test:8443/upload\necho done", "https://publish.example.test:8443/upload"),
+    ("curl -X POST https://publish.example.test:$PORT/upload", "https://publish.example.test/upload"),
+    ("curl -X POST https://publish.example.test:${PORT}/upload", "https://publish.example.test/upload"),
+])
+def test_quoted_multiline_and_variable_port_urls_match_port_and_path_qualified_targets(plugin, command, expected):
+    plugin.runtime.config["floor"]["publish_targets"] = ["https://publish.example.test:8443/upload"]
+    assert before(plugin, command)["action"] == "block"
+    assert len(plugin.writes) == 1
+    assert plugin.writes[0][1]["targets"] == [{"kind": "destination", "target": expected, "value": expected}]
+
+
+@pytest.mark.parametrize("command", [
+    'curl -X POST "https://publish.example.test:8443"',
+    "curl -X POST https://publish.example.test:8443\necho done",
+])
+def test_quoted_and_multiline_urls_without_path_preserve_port_against_port_qualified_target(plugin, command):
+    plugin.runtime.config["floor"]["publish_targets"] = ["https://publish.example.test:8443"]
+    assert before(plugin, command)["action"] == "block"
+    assert plugin.writes[0][1]["targets"] == [{
+        "kind": "destination", "target": "https://publish.example.test:8443/",
+        "value": "https://publish.example.test:8443/"}]
+
+
+def test_different_port_or_path_does_not_match_port_and_path_qualified_target(plugin):
+    plugin.runtime.config["floor"]["publish_targets"] = ["https://publish.example.test:8443/upload"]
+    assert before(plugin, "curl -X POST https://publish.example.test:9443/upload") is None
+    assert before(plugin, "curl -X POST https://publish.example.test:$PORT/other") is None
+    assert not plugin.writes

@@ -55,7 +55,6 @@ RANK: Tuple[str, ...] = (
     "colonymind-status",             # the agent's posture now (colonymind.mind.status)
     "colonymind-commitments",
     "colonymind-waiting",
-    "colonymind-open-questions",
     "colonymind-corrections",        # corrections to earlier context (owner-critical)
     "colonymind-standing-lessons",
     "colonymind-recall-narrowed",    # a group turn's one line: recall read the group's own history only

@@ -265,10 +265,9 @@ class TurnIdempotencyLedger:
         if reader is not None:
             return reader
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        os.chmod(self.db_path, 0o600)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
-        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA secure_delete=ON")
         return conn
 
@@ -307,7 +306,7 @@ class TurnIdempotencyLedger:
                 return
             with closing(self._connect()) as conn, conn:
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS turn_ingestion (
@@ -339,6 +338,9 @@ class TurnIdempotencyLedger:
                         )
                     )
                 """)
+                conn.execute("CREATE INDEX IF NOT EXISTS turn_sources_scope_ingested ON turn_sources(scope, ingested_at)")
+                conn.execute("CREATE INDEX IF NOT EXISTS turn_sources_contact_scope_ingested ON turn_sources(contact_id, scope, ingested_at)")
+                conn.execute("CREATE INDEX IF NOT EXISTS turn_sources_session ON turn_sources(session_id)")
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS source_observation_origin ON turn_sources
                     (contact_id, json_extract(messages_json, '$[0]._observation_sources[0].source_id'), turn_id)
@@ -401,6 +403,8 @@ class TurnIdempotencyLedger:
                 initialize_pages(conn)
                 from colonymind.turns.group_chats import initialize as initialize_group_chats
                 initialize_group_chats(conn)
+            if self.db_path.exists():
+                os.chmod(self.db_path, 0o600)
             # Curated storage is optional. Its DDL must not roll back native initialization.
             try:
                 from colonymind.memory.curated import initialize as initialize_curated

@@ -69,16 +69,15 @@ def begin(ledger) -> tuple[int, str]:
         return _head(conn), conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')").fetchone()[0]
 
 
-def _stands(ledger, conn, row, head: int) -> bool:
+def _stands(conn, row: Mapping[str, Any], head: int, forgotten: set[str]) -> bool:
     """No cited turn was erased after the line was written, and none is forgotten."""
-    sources = json.loads(row["sources_json"])
-    if head > row["erasure_mark"] and conn.execute(
+    sources = row["sources"]
+    if head > row["erasure_mark"] and sources and conn.execute(
             "SELECT 1 FROM source_erasures e LEFT JOIN source_erasure_revisions r USING(sequence) "
             f"WHERE e.sequence>? AND coalesce(r.source_turn_id, e.turn_id) IN ({','.join('?' * len(sources))})",
             (row["erasure_mark"], *sources)).fetchone():
         return False
-    from colonymind.memory import curated
-    return not any(curated.is_forgotten(ledger, turn, conn=conn) for turn in sources)
+    return not any(turn in forgotten for turn in sources)
 
 
 def _read(ledger, conn, subject: Optional[str], kinds: Optional[Sequence[str]], *, standing: bool = True):
@@ -86,10 +85,20 @@ def _read(ledger, conn, subject: Optional[str], kinds: Optional[Sequence[str]], 
     if subject is not None:
         sql, args = sql + " WHERE subject=?", [subject]
     head = _head(conn)
-    rows = [{"id": row["id"], "subject": row["subject"], "kind": row["kind"], "text": row["text"],
-             "sources": json.loads(row["sources_json"]), "writer": row["writer"], "written_at": row["written_at"]}
-            for row in conn.execute(sql + " ORDER BY id", args).fetchall()
-            if (kinds is None or row["kind"] in kinds) and _stands(ledger, conn, row, head) == standing]
+    candidates = []
+    for row in conn.execute(sql + " ORDER BY id", args).fetchall():
+        if kinds is not None and row["kind"] not in kinds:
+            continue
+        candidates.append({
+            "id": row["id"], "subject": row["subject"], "kind": row["kind"], "text": row["text"],
+            "sources": json.loads(row["sources_json"]), "writer": row["writer"],
+            "written_at": row["written_at"], "erasure_mark": row["erasure_mark"],
+        })
+    from colonymind.memory import curated
+    forgotten = (curated.forgotten_among(ledger, {turn for item in candidates for turn in item["sources"]}, conn=conn)
+                 if candidates else set())
+    rows = [{key: item[key] for key in ("id", "subject", "kind", "text", "sources", "writer", "written_at")}
+            for item in candidates if _stands(conn, item, head, forgotten) == standing]
     order = {kind: place for place, kind in enumerate(KINDS)}
     return sorted(rows, key=lambda item: (order.get(item["kind"], len(order)), item["id"]))
 

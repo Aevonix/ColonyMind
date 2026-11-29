@@ -77,12 +77,18 @@ async def test_a_persons_conversation_reaches_only_the_page_about_them(world):
     assert pages.lines(w.ledger, w.sam) == []
 
 
-async def test_the_agents_tastes_are_its_own_to_set_in_any_conversation(world):
+async def test_only_the_owner_writes_the_agents_own_page_and_guests_read_without_detail(world):
     w = world
-    liked = (await set_line(w, "self", kind="like", text="Long walks.", source="turn-1", contact_id=w.casey)).json()
+    refused = await set_line(w, "self", kind="like", text="Long walks.", source="turn-1", contact_id=w.casey)
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "not_owner"
+    liked = (await set_line(w, "self", kind="like", text="Long walks.", source="turn-1")).json()
     assert liked["ok"] and liked["text"] == f"Likes:\n- #{liked['added']} Long walks. [turn-1]"
+    guest_read = (await w.client.get("/v1/mind/pages/self", params={"contact_id": w.casey})).json()
+    assert guest_read["text"] == "Likes:\n- Long walks."
+    owner_read = (await w.client.get("/v1/mind/pages/self")).json()
+    assert owner_read["text"] == f"Likes:\n- #{liked['added']} Long walks. [turn-1]"
     # A line goes only as the kind it is.
-    kept = (await set_line(w, "self", kind="dislike", drop=str(liked["added"]), contact_id=w.casey)).json()
+    kept = (await set_line(w, "self", kind="dislike", drop=str(liked["added"]))).json()
     assert not kept["ok"] and [row["text"] for row in kept["lines"]] == ["Long walks."]
     gone = (await set_line(w, "self", kind="like", drop=str(liked["added"]))).json()
     assert gone["dropped"] and gone["lines"] == []
@@ -104,10 +110,10 @@ async def test_a_group_turn_is_shown_the_lines_from_its_own_chat_and_the_line_it
             {"role": "user", "content": "Noted."}])
     group_chats.note("signal:crew", "s-crew-1")
     pages.add(w.ledger, w.casey, "boundary", "No calls at sea.", ["t-crew"])
-    pages.add(w.ledger, w.casey, "boundary", "Never raise money with them.", ["t-direct"])
+    direct_boundary = pages.add(w.ledger, w.casey, "boundary", "Never raise money with them.", ["t-direct"])
     pages.add(w.ledger, w.casey, "about", "Plans picnics.", ["t-crew", "t-direct"])
-    pages.add(w.ledger, "self", "like", "Ferry rides.", ["t-crew"])
-    pages.add(w.ledger, "self", "like", "Picnics.", ["t-direct"])
+    crew_like = pages.add(w.ledger, "self", "like", "Ferry rides.", ["t-crew"])
+    direct_like = pages.add(w.ledger, "self", "like", "Picnics.", ["t-direct"])
     turn = {"session_id": "s-crew-2", "chat_type": "group", "chat": "signal:crew"}
     # The owner's turn in the group and the person's own are shown the same lines: the ones from that chat.
     for viewer in ({}, {"contact_id": w.casey}):
@@ -115,6 +121,17 @@ async def test_a_group_turn_is_shown_the_lines_from_its_own_chat_and_the_line_it
         assert [row["text"] for row in page["lines"]] == ["No calls at sea."] and "money" not in page["text"]
         own = (await w.client.get("/v1/mind/pages/self", params={**viewer, **turn})).json()
         assert [row["text"] for row in own["lines"]] == ["Ferry rides."]
+    # A group turn cannot drop a line from outside that group chat, even by id.
+    outside_drop = (await set_line(w, w.casey, kind="boundary", drop=str(direct_boundary["id"]), **turn)).json()
+    assert not outside_drop["dropped"]
+    assert any(row["id"] == direct_boundary["id"] for row in pages.lines(w.ledger, w.casey))
+    outside_self_drop = (await set_line(w, "self", kind="like", drop=str(direct_like["id"]), **turn)).json()
+    assert not outside_self_drop["dropped"]
+    assert any(row["id"] == direct_like["id"] for row in pages.lines(w.ledger, "self"))
+    # A group turn can drop a line from its own group chat.
+    inside_drop = (await set_line(w, "self", kind="like", drop=str(crew_like["id"]), **turn)).json()
+    assert inside_drop["dropped"] and [row["text"] for row in inside_drop["lines"]] == []
+    pages.add(w.ledger, "self", "like", "Ferry rides.", ["t-crew"])
     # The line the turn writes is shown with them, before the turn itself is stored; the rest stays withheld.
     made = (await set_line(w, "self", kind="like", text="Tide tables.", source="t-new", **turn)).json()
     assert made["ok"] and [row["text"] for row in made["lines"]] == ["Ferry rides.", "Tide tables."]

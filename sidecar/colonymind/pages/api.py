@@ -52,17 +52,17 @@ def _ledger() -> Any:
     return get_turn_idempotency_ledger(get_state_dir())
 
 
-async def _subject(request: Request, reference: str, viewer: Optional[str]) -> str:
-    """The page a reference names, when this viewer may open it."""
-    if reference == store.SELF:
-        return store.SELF
+async def _subject(request: Request, reference: str, viewer: Optional[str]) -> tuple[str, bool]:
+    """The page a reference names, when this viewer may open it, and whether the viewer is the owner."""
     from colonymind.api.routers import people
     owner_view = people._is_owner_viewer(request, viewer)
+    if reference == store.SELF:
+        return store.SELF, owner_view
     contact = await people._resolve(reference, candidates_shown=owner_view)
     if not owner_view and contact.contact_id != viewer:
         raise HTTPException(status_code=403, detail={
             "code": "not_your_page", "message": "only the owner's conversation opens another person's page"})
-    return contact.contact_id
+    return contact.contact_id, owner_view
 
 
 async def page_text(subject: str) -> str:
@@ -70,8 +70,8 @@ async def page_text(subject: str) -> str:
     return store.render(await asyncio.to_thread(store.lines, _ledger(), subject), detail=True)
 
 
-def _shown(subject: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    return {"subject": subject, "lines": rows, "text": store.render(rows, detail=True) or "(no lines)"}
+def _shown(subject: str, rows: List[Dict[str, Any]], *, detail: bool = True) -> Dict[str, Any]:
+    return {"subject": subject, "lines": rows, "text": store.render(rows, detail=detail) or "(no lines)"}
 
 
 def _refused(code: str, message: str) -> HTTPException:
@@ -93,18 +93,39 @@ def _lines(subject: str, chat_type: Optional[str], chat: Optional[str], session_
     return [row for row in rows if row["id"] in inside or row["id"] == written]
 
 
+def _drop_line(ledger: Any, who: str, drop: str, kind: str, chat_type: Optional[str], chat: Optional[str],
+               session_id: Optional[str]) -> bool:
+    if not drop:
+        return False
+    from colonymind.turns import group_chats
+    group = group_chats.of_turn({"chat_type": chat_type, "chat": chat})
+    if group is not None:
+        try:
+            drop_id = int(drop.lstrip("#"))
+        except ValueError:
+            return False
+        rows = [row for row in store.lines(ledger, who, kinds=(kind,)) if row["id"] == drop_id]
+        if not group_chats.within(ledger, group, session_id, rows, turns=lambda row: row["sources"]):
+            return False
+    return store.drop(ledger, who, drop, kinds=(kind,))
+
+
 @router.get("/{subject}")
 async def page(request: Request, subject: str, contact_id: Optional[str] = None, session_id: Optional[str] = None,
                chat_type: Optional[str] = None, chat: Optional[str] = None) -> Dict[str, Any]:
     """One page, each line with its id and the turns it rests on."""
-    who = await _subject(request, subject, contact_id)
-    return _shown(who, await asyncio.to_thread(_lines, who, chat_type, chat, session_id))
+    who, owner_view = await _subject(request, subject, contact_id)
+    detail = owner_view if who == store.SELF else True
+    return _shown(who, await asyncio.to_thread(_lines, who, chat_type, chat, session_id), detail=detail)
 
 
 @router.post("/{subject}/lines", dependencies=[Depends(refuse_hand_session)])
 async def write(request: Request, subject: str, body: LineBody) -> Dict[str, Any]:
     """Set one of the agent's own lines: ``text`` adds one, ``drop`` removes one, both change one."""
-    who = await _subject(request, subject, body.contact_id)
+    who, owner_view = await _subject(request, subject, body.contact_id)
+    if who == store.SELF and not owner_view:
+        raise HTTPException(status_code=403, detail={
+            "code": "not_owner", "message": "only the owner's conversation writes the agent's own page"})
     kinds = OWN_KINDS if who == store.SELF else PERSON_KINDS
     text, drop, source = store.clean(body.text), body.drop.strip(), body.source.strip()
     if body.kind not in kinds:
@@ -114,7 +135,8 @@ async def write(request: Request, subject: str, body: LineBody) -> Dict[str, Any
     if text and not source:
         raise _refused("no_source", "a line names the turn it was written in, and this turn has no id")
     ledger = _ledger()
-    dropped = bool(drop) and await asyncio.to_thread(store.drop, ledger, who, drop, kinds=(body.kind,))
+    dropped = bool(drop) and await asyncio.to_thread(
+        _drop_line, ledger, who, drop, body.kind, body.chat_type, body.chat, body.session_id)
     line = await asyncio.to_thread(store.add, ledger, who, body.kind, text, [source]) if text else None
     rows = await asyncio.to_thread(_lines, who, body.chat_type, body.chat, body.session_id, kinds=kinds,
                                    written=line["id"] if line else None)

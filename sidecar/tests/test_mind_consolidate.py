@@ -540,6 +540,29 @@ async def test_a_sent_question_and_an_older_ask_close_and_a_late_answer_changes_
     assert retracted_by(fx) == settled and state_of(fx.store.get(sent.id))["answer"] == "moot"
 
 
+async def test_questions_migrate_once_and_ideas_tick_runs_once_per_tick(fx, monkeypatch):
+    migrate_calls, tend_calls, ideas_calls = [], [], []
+    orig_migrate, orig_tend, orig_ideas_tick = fx.mind.questions.migrate, fx.mind.questions.tend, fx.mind.ideas.tick
+    monkeypatch.setattr(fx.mind.questions, "migrate", lambda: migrate_calls.append(1) or orig_migrate())
+    monkeypatch.setattr(fx.mind.questions, "tend", lambda now: tend_calls.append(1) or orig_tend(now))
+
+    async def tracked_ideas_tick(now, *, schedule=True):
+        ideas_calls.append(schedule)
+        return await orig_ideas_tick(now, schedule=schedule)
+
+    monkeypatch.setattr(fx.mind.ideas, "tick", tracked_ideas_tick)
+    first = await fx.mind.tick(force=True)
+    second = await fx.mind.tick(force=True)
+    assert "questions" in first and "questions" not in second
+    assert len(migrate_calls) == 1 and len(tend_calls) == 1
+    assert ideas_calls == [True, True]
+
+    ideas_calls.clear()
+    fx.mind.off()
+    off_tick = await fx.mind.tick(force=True)
+    assert off_tick["skipped"] == "off" and ideas_calls == [False]
+
+
 # ---------------------------------------------------------------------------
 # 4. Claim dedupe where claims are consumed: one witness per value, newest; the store is untouched
 # ---------------------------------------------------------------------------

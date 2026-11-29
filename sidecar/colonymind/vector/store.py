@@ -398,25 +398,42 @@ class VectorStore:
         with self.reads.hold():
             table = await self._table(collection, semantic=True, generation=generation)
             query = table.vector_search(query_vector).distance_type("cosine")
+            if callable(getattr(query, "select", None)):
+                query = query.select(["id", "text", "metadata", "_distance"])
 
-            if filter and _METADATA_JSON_FILTER_RE.search(filter):
+            metadata_filter = bool(filter and _METADATA_JSON_FILTER_RE.search(filter))
+            if metadata_filter:
                 # json_extract(metadata, ...) requires LargeBinary but the column is
                 # Utf8 — the SQL planner rejects it.  Fetch a larger candidate set
                 # without the metadata filter and apply it in Python instead.
                 query = query.limit(max(limit * 20, 200))
-                raw = await query.to_pandas()
-                mask = raw["metadata"].apply(
-                    lambda m: _eval_metadata_filter(str(m) if m is not None else "{}", filter)
-                )
-                results = raw[mask].head(limit)
             else:
                 query = query.limit(limit)
                 if filter:
                     query = query.where(filter)
-                results = await query.to_pandas()
+
+            if callable(getattr(query, "to_arrow", None)):
+                rows = (await query.to_arrow()).to_pylist()
+                if metadata_filter:
+                    rows = [
+                        row for row in rows
+                        if _eval_metadata_filter(
+                            str(row.get("metadata")) if row.get("metadata") is not None else "{}", filter
+                        )
+                    ][:limit]
+            else:
+                if metadata_filter:
+                    raw = await query.to_pandas()
+                    mask = raw["metadata"].apply(
+                        lambda m: _eval_metadata_filter(str(m) if m is not None else "{}", filter)
+                    )
+                    results = raw[mask].head(limit)
+                else:
+                    results = await query.to_pandas()
+                rows = [row for _, row in results.iterrows()]
 
         out: list[VectorResult] = []
-        for _, row in results.iterrows():
+        for row in rows:
             # LanceDB returns _distance (cosine distance); convert to similarity
             score = 1.0 - float(row.get("_distance", 0.0))
             if score < min_score:

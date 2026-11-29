@@ -158,7 +158,7 @@ _SPILL_CAP_FALLBACK = 10_000
 # tests/hermes_adapter/test_resident_blocks.py), and names each one.
 _INLINE_MARGIN = 256
 _FRESH_FIRST = ("temporal-context", "colonymind-current-state", "colonymind-owner-continuity", "colonymind-executions", "colonymind-mind",
-                "colonymind-status", "colonymind-commitments", "colonymind-waiting", "colonymind-open-questions",
+                "colonymind-status", "colonymind-commitments", "colonymind-waiting",
                 "colonymind-corrections")
 HELD_BACK = "## Held back this turn\nNot shown, over the host's {cap}-character inline limit: {titles}."
 

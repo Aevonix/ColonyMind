@@ -60,10 +60,6 @@ class ErrorDetail(WireModel):
     message: str
 
 
-class ErrorResponse(WireModel):
-    detail: ErrorDetail
-
-
 class AcceptanceCriteria(WireModel):
     """Checks fixed before execution; no result may supply replacement commands."""
 

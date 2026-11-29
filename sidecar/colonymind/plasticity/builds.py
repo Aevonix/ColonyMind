@@ -194,18 +194,5 @@ def apply(start: Mapping[str, np.ndarray], *deltas: Mapping[str, np.ndarray]) ->
     return result
 
 
-def relative_difference(first: Mapping[str, np.ndarray], second: Mapping[str, np.ndarray]) -> float:
-    """The largest relative difference, array by array (the erasure drill's measure)."""
-    if set(first) != set(second):
-        return math.inf
-    worst = 0.0
-    for name in first:
-        a, b = np.asarray(first[name], dtype=np.float64), np.asarray(second[name], dtype=np.float64)
-        if a.shape != b.shape:
-            return math.inf
-        worst = max(worst, float(np.linalg.norm(a - b) / max(float(np.linalg.norm(b)), 1e-12)))
-    return worst
-
-
 __all__ = ["MODES", "Build", "Learner", "TrainingRow", "apply", "check_state", "delta", "rebuild",
-           "relative_difference", "stack", "state_digest", "training_rows"]
+           "stack", "state_digest", "training_rows"]

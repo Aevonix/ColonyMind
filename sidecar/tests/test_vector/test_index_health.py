@@ -146,3 +146,48 @@ async def test_index_failure_degrades_host_health(tmp_path, monkeypatch, failure
     if failure == "timeout":
         assert "TimeoutError" in result.notes["embed"]
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_search_projects_non_vector_columns_via_arrow_and_keeps_pandas_fallback(tmp_path, monkeypatch):
+    import pandas as pd
+
+    store, identity = await managed(tmp_path)
+    await store.add(Collection.MEMORIES, "m-1", "alpha note", [1.0, 0.0],
+                    {"model_id": "m", "category": "ops"})
+    table = await store._table(Collection.MEMORIES)
+    query_type = type(table.vector_search([1.0, 0.0]))
+    seen_columns = []
+    orig_to_arrow = query_type.to_arrow
+
+    async def inspect_arrow(query, *args, **kwargs):
+        tbl = await orig_to_arrow(query, *args, **kwargs)
+        seen_columns.append(list(tbl.column_names))
+        return tbl
+
+    monkeypatch.setattr(query_type, "to_arrow", inspect_arrow)
+    hits = await store.search(Collection.MEMORIES, [1.0, 0.0], limit=5,
+                              filter="json_extract(metadata, '$.category') LIKE '%ops%'")
+    assert [h.id for h in hits] == ["m-1"]
+    assert seen_columns and "vector" not in seen_columns[0]
+    assert set(seen_columns[0]) == {"id", "text", "metadata", "_distance"}
+
+    # Test-mock fallback when .select and .to_arrow are not present on the query object.
+    class MockQuery:
+        def distance_type(self, _): return self
+        def limit(self, _): return self
+        def where(self, _): return self
+        async def to_pandas(self):
+            return pd.DataFrame([{"id": "mock-1", "text": "beta", "metadata": "{}", "_distance": 0.1}])
+
+    class MockTable:
+        def vector_search(self, _): return MockQuery()
+
+    async def mock_table(*args, **kwargs):
+        return MockTable()
+
+    monkeypatch.setattr(store, "_table", mock_table)
+    monkeypatch.setattr(store, "catalog", None)
+    mock_hits = await store.search(Collection.MEMORIES, [1.0, 0.0], limit=5)
+    assert [h.id for h in mock_hits] == ["mock-1"] and mock_hits[0].score == pytest.approx(0.9)
+    await store.close()

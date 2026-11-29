@@ -126,3 +126,19 @@ def test_the_documented_query_reads_the_lines_as_labelled_examples(state):
     assert rows == [("ingress:1", "event", "whatsapp", "model", "ignore", "silent", 1, 0, 0, 0),
                     ("ingress:2", "event", "whatsapp", "model", "reply", "sent", 0, 1, 0, 0),
                     ("initiative:3", "card", "mind.task", "model", "act", "done", 0, 0, 1, 0)]
+
+
+def test_concurrent_writes_drain_owed_lines_once_without_conflict(state):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = store_module.store_at(state)
+    for index in range(10):
+        store.owe("recorder.test", RuntimeError(f"err-{index}"))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda idx: store.write(store_module.INSERT, store_module.new_line("check", f"check.{idx}", result="done")),
+            range(16),
+        ))
+    assert all(count == 1 for count in results)
+    assert len(recorder.recent(100, kind="error")) == 10
+    assert len(recorder.recent(100, kind="check")) == 16

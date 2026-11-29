@@ -48,6 +48,10 @@ INSERT = (
     "INSERT INTO lines (id, kind, source, ref, choice, chooser, result, detail, marks, began_at, took_ms) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+INSERT_OR_IGNORE = (
+    "INSERT OR IGNORE INTO lines (id, kind, source, ref, choice, chooser, result, detail, marks, began_at, took_ms) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
 
 
 def new_line(
@@ -108,18 +112,22 @@ class Store:
 
     def write(self, sql: str, params: tuple = ()) -> int:
         """Run one statement in its own transaction and return how many rows it changed (0 when it failed)."""
+        owed: list[tuple] = []
         try:
+            with self._lock:
+                while self._owed:
+                    owed.append(self._owed.popleft())
             with closing(self._connect()) as conn, conn:
                 count = conn.execute(sql, params).rowcount
-                with self._lock:
-                    owed = list(self._owed)
-                conn.executemany(INSERT, owed)
-            with self._lock:
-                for row in owed:
-                    if row in self._owed:
-                        self._owed.remove(row)
+                if owed:
+                    conn.executemany(INSERT_OR_IGNORE, owed)
             return count
         except Exception as error:  # noqa: BLE001 - recording never fails the caller
+            if owed:
+                with self._lock:
+                    for row in reversed(owed):
+                        if len(self._owed) < OWED:
+                            self._owed.appendleft(row)
             self.owe("recorder.store", error)
             return 0
 

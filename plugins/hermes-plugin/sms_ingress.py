@@ -17,11 +17,6 @@ from urllib.parse import urlsplit
 from .client import load_settings
 
 
-def owner_sms_sender(message: Mapping, *, bridge_url: str, settings=None, now=None) -> str | None:
-    """Return the configured owner for authenticated direct SMS."""
-    return owner_phone_sender(message, platform="sms", bridge_url=bridge_url, settings=settings, now=now)
-
-
 def owner_rcs_sender(message: Mapping, *, bridge_url: str, settings=None, now=None) -> str | None:
     """Return the configured owner for authenticated direct RCS."""
     return owner_phone_sender(message, platform="rcs", bridge_url=bridge_url, settings=settings, now=now)

@@ -403,6 +403,7 @@ class Mind:
         self._consolidation_task: Optional[asyncio.Task] = None
         # The questions an earlier build asked the owner are brought to an end (docs/MIND.md, Questions).
         self.questions = Questions(store=store, cancel=self._cancel_stale)
+        self._questions_migrated = False
         # A digest item too long to show whole is summarised by a checked typed call on the mind's router.
         self.outbox.summarize = self._summarize
         # The identity battery and drift detection (docs/MIND.md, Identity check; off by default).
@@ -680,13 +681,11 @@ class Mind:
             summary["vector_compaction"] = self._vector_compaction(now)
             from colonymind.recorder import watch as recorder_watch
             recorder_watch.upkeep(self, now)   # the recorder's alerts to the owner and its daily pruning
-            # Bounded source/result upkeep and one tick-owned synthesis task.
-            # This never holds the tick lock across connector or model I/O.
-            await self.ideas.tick(now, schedule=False)
             resets = await self._retry_allow_resets()       # a narrowing the owner asked for: off or on
             if resets:
                 summary["allow_resets"] = resets
             if not self.enabled:
+                await self.ideas.tick(now, schedule=False)
                 summary["skipped"] = "off"
                 summary["expired_asks"] = self._expire_asks(now)
                 summary["digests"] = await self._digest_upkeep(now)
@@ -701,6 +700,7 @@ class Mind:
             if self.faculties.get("drift_check"):
                 summary["drift"] = await self._drift_step(now)
             if self.body_stale(now) and not force:
+                await self.ideas.tick(now, schedule=False)
                 summary["skipped"] = "body stale"
                 return summary
             self.deliberation.begin_tick()
@@ -725,7 +725,9 @@ class Mind:
             summary["goals"] = self._tend_goals(now)
             summary["formed"], summary["below_threshold"] = await self._act(now)
             summary["model_calls"] = self.deliberation.calls_this_tick + self.composer.calls_this_tick
-            summary["questions"] = {"migrated": self.questions.migrate(), **self.questions.tend(now)}
+            if not self._questions_migrated:
+                summary["questions"] = {"migrated": self.questions.migrate(), **self.questions.tend(now)}
+                self._questions_migrated = True
             summary["digest"] = await self._digest(now)
             asks = self.store.intentions(status=["asked"], limit=200)
             summary["ask_messages"] = await self._deliver_asks(asks, now)

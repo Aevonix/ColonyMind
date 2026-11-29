@@ -95,6 +95,7 @@ def test_the_owner_in_a_group_chat_reads_who_one_named_person_is_and_no_record(m
     owner, sidecar = tools()
     inspect, cadence = {"operation": "inspect", "contact_id": "p-02"}, {
         "operation": "set_cadence", "contact_id": "Casey", "minutes": 60}
+    propose = {"operation": "propose_link", "contact_id": "Casey", "handle": "signal:casey"}
     # In the owner's direct chat the record is shown, and a name that is nobody's exactly says who it could mean.
     assert json.loads(owner.people_tool(inspect, session_id="s-2")) == {
         **PUBLIC, "digest": "Sails on Sundays.", "handles": ["signal:casey"]}
@@ -103,7 +104,12 @@ def test_the_owner_in_a_group_chat_reads_who_one_named_person_is_and_no_record(m
     assert json.loads(owner.people_tool(inspect, session_id="s-2")) == {**PUBLIC, "narrowed": WITHHELD}
     assert json.loads(owner.people_tool({"operation": "who", "contact_id": "Casey"}, session_id="s-2")) == {
         "result": [PUBLIC], "narrowed": WITHHELD}
-    assert json.loads(owner.people_tool(cadence, session_id="s-2")) == {
+    assert json.loads(owner.people_tool(cadence, session_id="s-2")) == REFUSED
+    assert json.loads(owner.people_tool({"operation": "set_permission", "contact_id": "p-02", "permission": "auto"},
+                                        session_id="s-2")) == REFUSED
+    assert json.loads(owner.people_tool({"operation": "merge", "contact_id": "p-02", "drop": "p-03"},
+                                        session_id="s-2")) == REFUSED
+    assert json.loads(owner.people_tool(propose, session_id="s-2")) == {
         **REFUSED, "reason": "no single contact matches; " + WITHHELD}
     # The two reads ask the sidecar as a participant who is not the owner does: it lists nobody and shows no record.
     assert [sent for method, _, sent in sidecar.requests if method == "GET"] == [
@@ -114,9 +120,23 @@ def test_a_read_with_no_history_of_its_own_is_refused_in_a_group_chat(monkeypatc
     in_group(monkeypatch)
     owner, sidecar = tools()
     for call in ({"operation": "opinions"}, {"operation": "why", "id": "4"},
-                 {"operation": "rate", "id": "i-1", "verdict": "useful"}):
+                 {"operation": "rate", "id": "i-1", "verdict": "useful"},
+                 {"operation": "grant", "grant": {"id": "g-1", "class": "money", "scope": "read"}, "reason": "ok"},
+                 {"operation": "revoke", "id": "g-1"},
+                 {"operation": "withdraw", "id": "4", "reason": "no"},
+                 {"operation": "reconsider", "id": "4", "reason": "maybe"}):
         assert json.loads(owner.self_tool(call, session_id="s-2")) == REFUSED, call
     assert sidecar.requests == []
+
+
+def test_owners_own_accepts_direct_and_private_but_refuses_group(monkeypatch):
+    owner, _ = tools()
+    for kind in ("", "dm", "direct", "private"):
+        monkeypatch.setattr("colonymind_hermes.tools.session_env", lambda k=kind: ("telegram", "1", "1", k))
+        monkeypatch.setattr("colonymind_hermes.tools.group_chat", lambda: {})
+        assert owner._owners_own("s-2") is True
+    in_group(monkeypatch)
+    assert owner._owners_own("s-2") is False
 
 
 def test_session_search_is_refused_in_a_group_chat_to_the_owner_and_a_delegate(lane, monkeypatch):  # noqa: F811

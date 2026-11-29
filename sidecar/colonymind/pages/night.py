@@ -78,19 +78,21 @@ def due(ledger) -> List[str]:
 def conversation(ledger, subject: str) -> List[Tuple[str, str]]:
     """The newest turns as (turn id, line), oldest first, within ``TRANSCRIPT_CHARS``: one person's
     conversation with the agent, or for the agent's own page what the agent itself said, to anyone."""
+    from colonymind.identity import get_owner_contact_id
     from colonymind.memory import curated
     from colonymind.turns.audio import source_text
     from colonymind.turns.idempotency import source_message_hash
     own = subject == store.SELF
     roles = ("assistant",) if own else ("user", "assistant")
+    contact = get_owner_contact_id() if own else subject
     lines: List[Tuple[str, str]] = []
     used = 0
     with closing(ledger._connect()) as conn:
         rows = conn.execute(
             f"SELECT s.turn_id, s.session_id, s.messages_json FROM turn_sources s WHERE s.scope='person' "
-            f"AND {SELF_TURN_SQL}" + ("" if own else " AND s.contact_id=?")
+            f"AND {SELF_TURN_SQL}" + (" AND s.contact_id=?" if contact else "")
             + " ORDER BY s.ingested_at DESC, s.rowid DESC LIMIT ?",
-            (TURNS_READ,) if own else (subject, TURNS_READ)).fetchall()
+            (contact, TURNS_READ) if contact else (TURNS_READ,)).fetchall()
         for row in rows:
             try:
                 messages = json.loads(row["messages_json"])

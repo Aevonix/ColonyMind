@@ -349,7 +349,9 @@ class Tools:
         """The owner's session with no one else in it (a direct chat, the CLI): the mind's record (what it
         works on, whom it messaged, what it knows about itself) is shown there only, never to a guest, in a
         group the owner shares, or to a worker."""
-        return self._owner(session_id) and session_env()[3].lower() in {"", "dm"}
+        return (self._owner(session_id)
+                and session_env()[3].lower() in {"", "dm", "direct", "private"}
+                and not group_chat())
 
     def _mind(self, method: str, path: str, **kwargs: Any) -> str:
         if self.client.has_mind_routes() is not True:
@@ -449,6 +451,8 @@ class Tools:
             info = self.sessions.get(session_id)
             if not self._owner(session_id) or info is None:
                 return final_answer(f"only the owner can {operation} a standing grant, in their own conversation")
+            if group_chat():
+                return final_answer(GROUP_WITHHELD)
             contact = self.sessions.contact_id(session_id) or self.settings.owner_contact_id() or None
             if operation == "revoke":
                 if not str(args.get("id") or "").strip():
@@ -551,6 +555,8 @@ class Tools:
             return _error("id is required (an opinion number from opinions)")
         if not self._owner(session_id):
             return final_answer(f"only the owner can {operation} an opinion")
+        if group_chat():
+            return final_answer(GROUP_WITHHELD)
         if not str(args.get("reason") or "").strip():
             return _error("reason is required: the owner's own words for why")
         return self._mind("POST", f"/v1/mind/opinions/{number}/{operation}", json={
@@ -604,6 +610,8 @@ class Tools:
         owner, viewer = self._owner(session_id), self.sessions.contact_id(session_id) or ""
         if operation in OWNER_PEOPLE_OPERATIONS and not owner:
             return final_answer("only the owner can change who may be contacted, cadences or merges")
+        if operation in OWNER_PEOPLE_OPERATIONS and group_chat():
+            return final_answer(GROUP_WITHHELD)
         if operation != "who" and not who:
             return _error("contact_id (a name, handle or id) is required")
         if operation == "who" and not who and self.sessions.is_owner(session_id) is not True:
@@ -629,6 +637,8 @@ class Tools:
             return self._people("POST", "/v1/mind/people/link", None, json={
                 "contact_id": who, "gateway": gateway.strip(), "address": address.strip(),
                 "evidence_refs": [f"session:{session_id}"[:256]], "by": viewer or ("owner" if owner else "guest")})
+        if group_chat():
+            return final_answer(GROUP_WITHHELD)
         changes = "/v1/mind/people/changes"
         if operation == "merge":
             drop = str(args.get("drop") or "").strip()

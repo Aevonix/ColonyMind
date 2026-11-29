@@ -17,19 +17,24 @@ A notice and the digest line hold source labels, counts and durations only.
 
 from __future__ import annotations
 
+import os
+import threading
 import weakref
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import Any
 
-from colonymind.config import DEFAULTS, load_config
+from colonymind.config import DEFAULTS, ENV_OVERRIDES, config_path, instance_home, load_config
 from colonymind.recorder import CHOICES, KINDS, RESULTS
 from colonymind.recorder.store import INSERT, Store, new_line, store_at
 
 DAY_S = 86400
 WEEK_S = 7 * DAY_S
 CLOSE = "UPDATE lines SET result = ?, took_ms = CAST((? - began_at) * 1000 AS INTEGER) WHERE id = ?"
+_DEFAULT_LOAD_CONFIG = load_config
+_SETTINGS_LOCK = threading.Lock()
+_SETTINGS_CACHE: tuple[tuple[Any, ...], dict[str, Any]] | None = None
 
 Alert = Iterator[tuple[str, str, str]]
 
@@ -38,9 +43,27 @@ def _positive(value: Any, default: Any) -> Any:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else default
 
 
+def _config_cache_key() -> tuple[Any, ...]:
+    path = config_path(instance_home())
+    try:
+        stat = path.stat()
+        file_sig: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        file_sig = None
+    return (str(path), file_sig, tuple((name, os.environ.get(name)) for name in ENV_OVERRIDES))
+
+
 def settings() -> dict[str, Any]:
     """The ``recorder`` settings as they are now. A value that is not a positive number counts as its default; a
     kind whose ``open_minutes`` is not a positive number is not watched."""
+    global _SETTINGS_CACHE
+    use_cache = load_config is _DEFAULT_LOAD_CONFIG
+    key = _config_cache_key() if use_cache else None
+    if use_cache:
+        with _SETTINGS_LOCK:
+            if _SETTINGS_CACHE is not None and _SETTINGS_CACHE[0] == key:
+                cached = _SETTINGS_CACHE[1]
+                return {**cached, "open_minutes": dict(cached["open_minutes"])}
     defaults = DEFAULTS["recorder"]
     try:
         found = load_config().get("recorder")
@@ -51,6 +74,9 @@ def settings() -> dict[str, Any]:
     minutes = found.get("open_minutes")
     minutes = minutes if isinstance(minutes, Mapping) else defaults["open_minutes"]
     cfg["open_minutes"] = {str(kind): value for kind, value in minutes.items() if _positive(value, 0)}
+    if use_cache and key is not None:
+        with _SETTINGS_LOCK:
+            _SETTINGS_CACHE = (key, {**cfg, "open_minutes": dict(cfg["open_minutes"])})
     return cfg
 
 
