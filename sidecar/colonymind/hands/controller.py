@@ -111,6 +111,7 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
             with suppress(asyncio.CancelledError):
                 await self._maintenance
             self._maintenance = None
+        await self.health.close()
         async with self._lock:
             await self.store.close()
 

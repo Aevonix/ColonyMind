@@ -10,6 +10,20 @@ from . import budgets, locks
 ACTIVE = ("reserved", "dispatched", "running", "checking", "integrating")
 
 
+def preferred_replica(peers):
+    """Break a load tie only when all peers have timing evidence.
+
+    Ignore small differences to avoid oscillating between similar servers.
+    """
+    first = next(iter(peers))
+    if len(peers) == 1 or any(peer.decode_tok_s is None for peer in peers.values()):
+        return first
+    fastest = max(peers, key=lambda provider: peers[provider].decode_tok_s)
+    if peers[fastest].decode_tok_s * 10 >= peers[first].decode_tok_s * 11:
+        return fastest
+    return first
+
+
 def choose_route(c, hand, rows):
     """Prefer healthy families in configured order. Balance peer queues by load.
 
@@ -33,7 +47,7 @@ def choose_route(c, hand, rows):
         # Old queued work has only one versioned identity.
         ref = hand["contract"] or {}
         candidates = {ref.get("provider"): ref}
-    choices, families, blocked = [], {}, {}
+    choices, families, blocked = {}, {}, {}
     for provider in decisions.get("chain", candidates):
         ref = candidates.get(provider)
         contract = contracts.get(provider)
@@ -54,12 +68,14 @@ def choose_route(c, hand, rows):
             continue
         # A stale owner's allowance is the last resort, even for a primary.
         score = (not capacity.fresh, rank, capacity.pressure)
-        choices.append((score, provider, family, capacity.endpoint))
+        choices.setdefault(score, {})[provider] = capacity
     if not choices:
         return None, next(iter(blocked.values()), "contract")
-    _, provider, family, endpoint = min(choices, key=lambda item: item[0])
+    peers = choices[min(choices)]
+    provider = preferred_replica(peers)
     return {"provider": provider, "version": candidates[provider]["version"],
-            "family": family, "endpoint": endpoint, "blocked": blocked}, None
+            "family": contracts[provider]["family"], "endpoint": peers[provider].endpoint,
+            "blocked": blocked}, None
 
 
 async def reserve(c, hand, task, *, charge=True):

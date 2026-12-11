@@ -276,8 +276,19 @@ Each endpoint uses its provider's running limit or inherits its family's.
 The family cap and daily family budget still span all replicas.
 
 The controller reserves the first eligible family with available capacity.
-Within that family it chooses the least loaded queue relative to its limit,
-using route order to break ties. Pending leases count before the next scrape.
+Within that family it chooses the least loaded queue relative to its limit.
+Running requests, queued requests and pending leases count before the next
+scrape. Assigned work provides a floor on this load estimate.
+
+For tied queues, route order stands unless every tied endpoint has a recent
+decode rate and the fastest exceeds the first by at least 10%. Rates use
+changes in completed-request counters from the same scrape as the load gauges.
+The reader subtracts the first token of each request and divides the remaining
+tokens by summed request decode seconds. It requires four completions and 128
+decode tokens within five minutes, retaining up to 128 samples per endpoint.
+Missing, ambiguous or reset counters clear the estimate. A poll failure also
+clears the estimate. No extra requests or background tasks collect timing data.
+
 Stale or unreadable queues are an owner-only last resort bounded by
 `unreadable_owner_cap` per family. Each reservation records the exact endpoint,
 provider, version and lease in `decisions.admission`. The matching plugin resolves
