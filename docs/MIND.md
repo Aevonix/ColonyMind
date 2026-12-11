@@ -272,9 +272,11 @@ The design is in
    most 24 open concerns; each concern has a thought budget; after an outcome
    that did not resolve it, salience is scaled by 0.9 (progress) or 0.6
    (none). An open goal's concern never decays below the broadcast set. The
-   top 3 open concerns are the **broadcast set**: the only deliberation
-   candidates, rendered in the owner's Mind section and added to the recall
-   query.
+   top 3 open concerns form the **broadcast set** shown in the owner's Mind
+   section and added to recall. For action, `P/mind/agenda.py` checks duplicate
+   keys in one read and ranks up to 24 candidates before reserving three slots.
+   A concern waiting on capture or model capacity leaves room for ready work.
+   At most one discretionary outreach can occupy a slot.
 5. **Reconsideration.** An active intention is reconsidered only when its
    concern is raised again with new evidence (its context is refreshed) or
    its `invalidates_if` condition holds (it is cancelled). A dispatched
@@ -318,8 +320,10 @@ The design is in
    research topic whose research task already finished (`done`) in an earlier
    week, raised again by its interest, when a goal may be adopted
    (`Goals.recurring`). The prompt does not change for it.
-   Without a router the
-   template applies; with the tick's call spent, the concern waits.
+   Without a router, the template applies. When the call is spent, the concern waits.
+   Setting `COLONYMIND_RESEARCH_ROLE=planning` selects the configured planner for
+   a new curiosity research proposal. Retries, recurring topics, goal steps and
+   failing topics keep their normal routing. Leaving it unset preserves task routing.
 8. **Goals.** Curiosity and mastery may adopt an agent-owned goal
    (`P/mind/goals.py`): one `kind='goal'` intention row with a description, a
    `success_check` the mind evaluates over its own state (`steps_done`,
@@ -327,6 +331,12 @@ The design is in
    most `budgets.open_goals` are open; a third proposal becomes one task, and so
    does a recurring topic's work then. One goal per topic, whatever became of an
    earlier one: a topic that had a goal stays a task.
+   A bounded curiosity outline with unique short steps and a matching
+   `steps_done` count is persisted as a sequence. Each step gets its own
+   authority decision. A verified, nonempty `finding` is required to advance.
+   The next brief quotes up to three findings and their source IDs. A failed
+   check stops the sequence. A late correction blocks unstarted dependent
+   work at dispatch. Other proposals keep per-step deliberation.
    Each tick raises the next step as a task with kanban `goal_mode`; the goal
    closes when its check passes (satisfied), its budget is spent or its
    horizon passes (expired). The owner sees open goals in `colonymind mind
@@ -922,8 +932,11 @@ erases it together with its evidence.
   `meaning`) in its context's `lesson_match`. Each line names where its lesson came
   from (the owner's verdicts, verified results, or an instruction the operator
   relayed), as do the night's packet and a skill made of a lesson. An owner's own turn gets at most one
-  active lesson, the one most related to its words by meaning (a tie: the newer
-  admission), in a `colonymind-lessons` context section ("What you learned",
+  active lesson related to its words. When learning is on, close semantic
+  matches can move by up to 0.02 in the ordering after two net verified wins
+  among the latest 64 lesson-bearing intentions within 90 days. A correction
+  replaces a previous win on the next read. The similarity floor still applies.
+  The selected lesson appears in a `colonymind-lessons` context section ("What you learned",
   at most 420 characters), which says where it came from and that the owner's
   word in the conversation comes first, and logs one `lesson_use` note for that
   owner message (named by a key of its words, not the words; `match: meaning`).

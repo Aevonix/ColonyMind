@@ -424,6 +424,10 @@ class Outcomes:
         now = self.clock()
         check_result = evaluate_check(row.success_check, commitments=self.commitments, followups=self.followups,
                                       summary=summary, result=result) if row.success_check else None
+        if row.parent_goal_id and isinstance(row.context, dict):
+            from . import research_plan
+            if row.context.get("plan_kind") == research_plan.KIND:
+                check_result = bool(research_plan.report(summary, result))
         # The success check decides (docs/MIND.md, Verification). The owner's word stands whatever the check
         # says, and a check the mind ran itself (a goal closed over its finished steps) is the check that passed.
         # Any other report of done whose check did not pass settles as failed under ``CHECK_NOT_PASSED``.

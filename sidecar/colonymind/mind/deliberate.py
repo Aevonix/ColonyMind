@@ -38,6 +38,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.usage import charged_tokens
 
+from . import research_plan
 from .affect import plan_hash
 from .concerns import Concern
 from .drives import task_body
@@ -272,6 +273,7 @@ def apply_proposal(candidate: Candidate, concern: Concern, proposal: Dict[str, A
             "success_check": goal_check,
             "horizon_days": max(1, min(max_days, int(horizon) if isinstance(horizon, int) else max_days)),
             "tasks": tasks,
+            **research_plan.from_proposal(candidate, proposal, tasks, goal_check),
         }
     else:
         candidate.kind = "task"
@@ -291,6 +293,17 @@ def switch(candidate: Candidate, failing: Any, tried: Iterable[Any] = ()) -> Can
     if same is not None and not candidate.affect_ask:
         candidate.affect_ask = f"{same.topic} failed {same.failures} times with this same plan; run it again anyway?"
     return candidate
+
+
+def request_context(candidate: Candidate, *, failing=None, recurring=False, retry=False):
+    """Opt into the configured planner for first-pass research only."""
+    from colonymind.config import env_choice
+    context = {"task": TASK}
+    if (candidate.type == "research" and candidate.drive == "curiosity" and not candidate.parent_goal_id
+            and failing is None and not recurring and not retry and
+            env_choice("COLONYMIND_RESEARCH_ROLE", ("planning", "reasoning"), "reasoning") == "planning"):
+        context["function_role"] = "planning"
+    return context
 
 
 class Deliberation:
@@ -348,8 +361,10 @@ class Deliberation:
         self.calls_total += 1
         prompt = build_prompt(concern, candidate, open_goals=open_goals, may_adopt_goal=may_adopt_goal,
                               lessons=lessons, steps_done=steps_done, failing=failing, budgets=self.budgets)
+        request = request_context(candidate, failing=failing, recurring=recurring,
+                                  retry=bool(concern.thoughts_spent or concern.detail.get("last_note")))
         try:
-            deadline = self.router.function_deadline_seconds(context={"task": TASK}) \
+            deadline = self.router.function_deadline_seconds(context=request) \
                 if hasattr(self.router, "function_deadline_seconds") else DEFAULT_DEADLINE
             if (isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline)
                     or not 0 < deadline):
@@ -358,7 +373,7 @@ class Deliberation:
             # would go to the next binding and the per-tick cap would count two requests as one.
             response = await asyncio.wait_for(self.router.complete(
                 messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-                context={"task": TASK, "allow_fallback": False, "max_output_tokens": 700,
+                context={**request, "allow_fallback": False, "max_output_tokens": 700,
                          "response_schema": ASK_RESPONSE_SCHEMA if failing is not None else RESPONSE_SCHEMA,
                          "workload": "background"}),
                 deadline + 5)

@@ -41,7 +41,8 @@ from colonymind.instinct import deliberate as typed_decisions
 
 from . import (ask_origin, audit, drives as drive_functions, gate as gate_functions, outreach as outreach_functions,
                reactions)
-from .affect import SECTION_CHARS, Affect, postponable
+from . import agenda
+from .affect import SECTION_CHARS, Affect
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
     GRANTS_CHANGED, GRANTS_FINGERPRINT, LEVELS, LINEAGE, MAY_CONTACT, REACH, Effect, Grant, Policy, Verdict, ask_expiry,
@@ -926,6 +927,8 @@ class Mind:
             goal = self.store.get(row.parent_goal_id)
             if goal is None or goal.status != "approved":
                 reason = f"goal {row.parent_goal_id} is {goal.status if goal is not None else 'gone'}"
+            elif not self.goals.step_current(goal, row, self.clock()):
+                reason = "research plan expired or its prerequisites changed"
         return reason
 
     def _commitment_stale_reason(self, row: StoredInitiative) -> Optional[str]:
@@ -2586,10 +2589,7 @@ class Mind:
         except Exception as error:
             logger.debug("capture backlog unreadable (%s)", type(error).__name__)
             owed = 0
-        waiting: List[str] = []
         for concern in self.concerns.open(limit=200):
-            if len(pairs) >= BROADCAST:
-                break
             if str(concern.dedup_key).startswith(QUESTION_KEY):
                 # A question an earlier build raised and had not formed yet: the mind asks nothing, so it ends here.
                 self.concerns.resolve(concern.id, note="resolved: the mind keeps the newer statement itself", now=now)
@@ -2597,11 +2597,8 @@ class Mind:
             if concern.exhausted or not concern.detail.get("type"):
                 continue
             candidate = Candidate.from_detail(concern.detail)
-            if self._formed(concern.dedup_key, candidate):
-                # The obligation was reported once already (architecture 3.3); it does not compete again.
-                self.concerns.drop(concern.id, note="already intended", now=now)
-                continue
             pairs.append((concern, candidate))
+        pairs = agenda.unformed(pairs, self.store, self.concerns, now)
         by_key = {candidate.dedup_key: concern for concern, candidate in pairs}
         weights = self.effective_weights()
         view = self.feelings.view()
@@ -2611,23 +2608,19 @@ class Mind:
                                        "last_owner_turn": self._owner_last_turn()})
         ranked = eligible([candidate for _, candidate in pairs], threshold=self.act_threshold, drives=weights,
                           base=self.drive_weights, feedback=learned.feedback(self.feedback), affect=view, learned=learned)
+        below = len(pairs) - len(ranked)
+        ranked, waiting = agenda.ready(ranked, limit=BROADCAST, owed=owed, deliberation=self.deliberation)
         ranking = learned.ranking(ranked)
         acted = []
         formed: List[Dict[str, Any]] = []
-        reached_out = False
         for candidate, score in ranked:
             concern = by_key.get(candidate.dedup_key)
             if concern is None:
                 continue
-            if candidate.type in OUTREACH_TYPES and reached_out:
-                continue    # one unprompted interruption a tick: the next waits for the interruption to fade
-            if owed and postponable(candidate):
-                waiting.append(candidate.title)
-                continue
             may_adopt = (self.goals.may_adopt() and candidate.drive in {"curiosity", "mastery"}
                          and not candidate.parent_goal_id and not self.goals.taken(candidate))
             # A research topic that already finished in an earlier week becomes a goal when one may be adopted.
-            recurring = may_adopt and self.goals.recurring(candidate)
+            recurring = self.goals.recurring(candidate)
             steps_done: List[str] = []
             if candidate.parent_goal_id:
                 goal = self.store.get(candidate.parent_goal_id)
@@ -2637,8 +2630,10 @@ class Mind:
                 steps_done = self.goals.summaries(goal)
             failing = self.feelings.failing(candidate.topic or concern.summary)
             pitfalls = list(failing.pitfalls) if failing else []
-            lesson_lines, lesson_ids = await self._lessons_for(candidate) if candidate.kind == "task" else ([], [])
-            candidate.lesson_ids = lesson_ids
+            lesson_lines = []
+            if candidate.kind == "task":
+                lesson_lines, candidate.lesson_ids = await self._lessons_for(candidate)
+                candidate.lessons_checked = True
             shaped = await self.deliberation.form(concern, candidate, open_goals=len(self.goals.open()),
                                                   may_adopt_goal=may_adopt, steps_done=steps_done,
                                                   lessons=[*lesson_lines, *[p for p in pitfalls if p not in lesson_lines]][:2],
@@ -2670,8 +2665,6 @@ class Mind:
             self.concerns.intended(concern.id, row.id, now=now)
             if row.decision == "act":
                 acted.append((candidate, row.id))
-            if row.type in OUTREACH_TYPES:
-                reached_out = True
             if row.type in {*OUTREACH_MESSAGES, OUTREACH_FOLLOWUP}:
                 self._outreach_formed(row, now)
                 from colonymind.plasticity.learners.reply_timing import sent
@@ -2687,7 +2680,7 @@ class Mind:
         if waiting:
             logger.info("optional work waits for %d owner turn(s) capture has not landed: %s", owed,
                         "; ".join(waiting))
-        return formed, len(pairs) - len(ranked)
+        return formed, below
 
     def _charge_unformed(self, candidate: Candidate, concern: Concern, now: datetime) -> None:
         """The tokens of a deliberation call that formed no intention, as an audit note (the daily
@@ -2901,20 +2894,11 @@ class Mind:
             rationale=candidate.rationale, recipient=candidate.recipient, context=context,
             priority=candidate.priority, expires_at=expires_at, due_at=_utc(candidate.due_at), ask_code=code,
             invalidates_if=candidate.invalidates_if, success_check=candidate.success_check,
-            hermes_kind="none", source_type=candidate.source_type, source_id=candidate.source_id, created_at=now)
+            hermes_kind="none", source_type=candidate.source_type, source_id=candidate.source_id, created_at=now,
+            parent_goal_id=candidate.parent_goal_id, lesson_ids=context.get("lesson_ids"),
+            dedup_base=candidate.dedup_base or None, cost_tokens=int(candidate.cost_tokens or 0))
         if created != "created":
             return None
-        extra: Dict[str, Any] = {}
-        if context.get("lesson_ids"):
-            extra["lesson_ids"] = list(context["lesson_ids"])
-        if candidate.parent_goal_id:
-            extra["parent_goal_id"] = candidate.parent_goal_id
-        if candidate.dedup_base:
-            extra["dedup_base"] = candidate.dedup_base
-        if candidate.cost_tokens:
-            extra["cost_tokens"] = int(candidate.cost_tokens)
-        if extra:
-            self.store.update(row.id, **extra)
         updated = self._apply_decision(row, verdict, now, reconsidered=False, code=code)
         if verdict.grant and verdict.decision == "act" and to_contact and reached >= self.policy.bulk_recipients:
             self.authority.record_grant_use(verdict.grant, Effect(
@@ -2943,7 +2927,7 @@ class Mind:
         if not self.lessons.enabled:
             return [], []
         if not candidate.lesson_ids:
-            return await self._lessons_for(candidate)
+            return ([], []) if candidate.lessons_checked else await self._lessons_for(candidate)
         try:
             chosen = [lesson for lesson in (self.lessons.get(ident) for ident in candidate.lesson_ids)
                       if lesson is not None and lesson.status in {"active", "candidate"}]
