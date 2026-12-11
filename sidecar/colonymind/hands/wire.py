@@ -335,6 +335,7 @@ class DeliveredRequest(WireModel):
 
 class DigestRequest(WireModel):
     session: Nonempty
+    session_only: bool = False
     cursor: str = ""
 
 
@@ -350,6 +351,7 @@ class DigestItem(WireModel):
 
 class DigestResponse(WireModel):
     text: str
+    scope_session: str | None = None
     items: list[DigestItem]
     cursor: str
 

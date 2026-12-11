@@ -8,6 +8,13 @@ async def render_digest(self, body):
                           "OR t.obligation_id IN (SELECT id FROM obligations WHERE state IN ('open','result_ready','reviewed','accepted')) "
                           "ORDER BY h.created_at DESC, h.rowid DESC")
     obligations = await self.all("SELECT * FROM obligations WHERE state IN ('open','result_ready','reviewed','accepted')")
+    scope = body.session if getattr(body, "session_only", False) else None
+    if scope:
+        # Filter before counts, overdue checks and the text budget. Omit orphan
+        # obligations whose audience cannot be established from an owned hand.
+        hands = [row for row in hands if row["parent_session"] == scope]
+        task_ids = {row["task_id"] for row in hands}
+        obligations = [row for row in obligations if row["task_id"] in task_ids]
     questions = await self.all("SELECT * FROM questions WHERE state='open'")
     permits = await self.all("SELECT * FROM permits WHERE state IN ('waiting','granted')")
     forgotten = {hand['task_id'] for hand in hands if self.parent_forgotten(hand)}
@@ -58,8 +65,9 @@ async def render_digest(self, body):
             text += "; answer overdue"
         items.append({"task_id": obligation["task_id"], "obligation_id": obligation["id"], "text": text})
         lines.append(text)
+    scope_fields = {"scope_session": scope} if scope else {}
     if not items:
-        return {"text": "", "items": [], "cursor": body.cursor}
+        return {"text": "", "items": [], "cursor": body.cursor, **scope_fields}
     limit = min(900, self.config["digest"]["max_chars"])
     text = f"Your hands: {active} active, {ready} results ready. Owner is owed {len(obligations)} answers."
     if overdue:
@@ -72,7 +80,7 @@ async def render_digest(self, body):
             text += suffix
             break
         text = candidate
-    return {"text": text[:limit], "items": items, "cursor": self.now()}
+    return {"text": text[:limit], "items": items, "cursor": self.now(), **scope_fields}
 
 
 async def digest(body):
