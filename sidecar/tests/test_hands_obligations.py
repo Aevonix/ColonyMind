@@ -57,3 +57,18 @@ async def test_digest_twelve_active_hands_with_evidence_within_900(c):
     assert "12" in result["text"] and "owed" in result["text"]
     assert len(result["items"]) == 12
     assert "more" in result["text"]
+
+
+async def test_digest_separates_pending_work_from_cancelled_receipts(c, monkeypatch):
+    closed = await running(c, key="closed-job", name="closed-job")
+    live = await running(c, key="ongoing-job", name="ongoing-job")
+    await c.update("tasks", "id", closed["task_id"], state="cancelled")
+    await c.update("hands", "id", closed["hand_id"], state="stopped")
+    async def no_per_row_lookup(*args):
+        pytest.fail("digest must not read each task separately")
+    monkeypatch.setattr(c, "get_task", no_per_row_lookup)
+    digest = await c.digest(wire.DigestRequest(session="parent"))
+    assert "1 cancelled" in digest["text"] and "closed-job" not in digest["text"]
+    assert len(digest["items"]) == 2
+    assert digest["items"][0]["hand_id"] == live["hand_id"]
+    assert "owed on 1 open" in digest["text"] and "owed 2 answers" not in digest["text"]
