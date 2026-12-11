@@ -170,14 +170,16 @@ async def test_a_candidate_from_a_reflector_activates_after_a_verified_win_in_it
                                          dedup_key="research:tide-tables:next", salience=0.9, cost=0.1,
                                          text="Find the tide tables for the harbour.", topic="tide tables",
                                          concern="tide tables", evidence=[]), 0.9, fx.now)
-    # Its line names where the lesson came from (``Lesson.source``): a reflector's candidate, verified results.
+    # A proposal from the reflector earns its verified label only after the trial.
     assert json.loads(task.lesson_ids) == [lesson.id]
-    assert f"[lesson {lesson.id}, strategy, from verified results]" in task.context["body"]
+    assert f"[lesson {lesson.id}, strategy, unverified candidate, test before relying on it]" in task.context["body"]
     fx.mind.bound(task.id, "kanban:t-1")
     fx.mind.outcomes.record(task.id, status="done", hermes_ref="kanban:t-1", summary="finding: tables for May")
     fx.mind.rate(task.id, "useful")
     assert fx.mind.lessons.review(fx.now) == {"activated": [lesson.id], "retired": [], "cooled": []}
-    assert fx.mind.lessons.get(lesson.id).status == "active"
+    activated = fx.mind.lessons.get(lesson.id)
+    assert activated.status == "active"
+    assert activated.source() == "from verified results"
 
 
 async def test_a_reflector_shows_its_class_lessons_but_is_no_use_of_them(fx):

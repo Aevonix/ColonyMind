@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from colonymind.util.temporal import now_utc, parse_utc as _utc
 
-from . import lesson_match
+from . import lesson_match, lesson_outcomes
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +216,7 @@ def lesson_id(signature: str, kind: str, content: str, when: str | None = None) 
 def lesson_ids_of(row: Any) -> List[str]:
     """The lessons an intention row carried."""
     value = _json(getattr(row, "lesson_ids", None), [])
-    return [str(item) for item in value if str(item)] if isinstance(value, list) else []
+    return list(dict.fromkeys(str(item) for item in value if str(item))) if isinstance(value, list) else []
 
 
 def terms(text: Any) -> set:
@@ -293,6 +293,8 @@ class Lesson:
         if self.relayed:
             said = str(self.relayed.get("said_at") or "")[:10]
             return f"the owner's instruction, relayed by the operator ({said})"
+        if self.status == "candidate" and self.verified == "none":
+            return "unverified candidate, test before relying on it"
         return "from the owner's verdicts" if self.verified == "owner" else "from verified results"
 
     def line(self) -> str:
@@ -604,10 +606,10 @@ class Lessons:
     def count_unavailable(self) -> None:
         self._counts[lesson_match.UNAVAILABLE] += 1
 
-    def _related(self, lessons: Sequence[Lesson], work: Optional[lesson_match.Work]) -> List[Tuple[float, Lesson]]:
-        """The lessons related to the work by meaning, most related first (a tie: the newer admission first): the
-        cosine of the lesson's vector and the work's at or above the bound for the work's embedding. A lesson with no
-        vector of that embedding is not considered; an embedding measured below the floor relates nothing."""
+    def _related(self, lessons: Sequence[Lesson], work: Optional[lesson_match.Work], *,
+                 slots: int) -> List[Tuple[float, Lesson]]:
+        """Qualify by the measured cosine bound for the work's embedding. When learning is on, recent
+        verified wins can break close matches. Missing vectors and below-floor embeddings never qualify."""
         if work is None or not lessons:
             return []
         bound, _ = lesson_match.bound_for(lesson_match.identity_mapping(work.identity))
@@ -621,7 +623,16 @@ class Lessons:
                 score = lesson_match.cosine(work.vector, vector)
                 if score >= bound:
                     scored.append((score, lesson))
-        return sorted(scored, key=lambda item: (item[0], item[1].admitted_at or "", item[1].id), reverse=True)
+        ranked = sorted(scored, key=lambda item: (item[0], item[1].admitted_at or "", item[1].id), reverse=True)
+        if self.learning and len(ranked) > 1:
+            try:
+                return lesson_outcomes.rerank(
+                    ranked, lambda: self._use_rows(self.clock(), limit=lesson_outcomes.RECENT_ROWS),
+                    lesson_ids_of, self._row_result, slots=slots)
+            except Exception as error:
+                # An unavailable history must not suppress the ordinary semantic match.
+                logger.debug("lesson history unavailable (%s)", type(error).__name__)
+        return ranked
 
     async def _work(self, text: str, wanted: Sequence[Lesson]) -> Optional[lesson_match.Work]:
         """The work's vector in the index's query format, or None (nothing by meaning for the call). No call is made
@@ -697,9 +708,11 @@ class Lessons:
         lessons = [lesson for lesson in self.served() if lesson.id not in standing_ids]
         own = sorted((lesson for lesson in lessons if lesson.signature == signature),
                      key=lambda lesson: lesson.status != "active")
-        others = [lesson for lesson in lessons if lesson.status == "active" and lesson.signature != signature]
-        chosen = [(lesson, "own_class") for lesson in own] + [(lesson, "meaning")
-                                                               for _, lesson in self._related(others, work)]
+        chosen = [(lesson, "own_class") for lesson in own]
+        if len(chosen) < TASK_LESSONS:
+            others = [lesson for lesson in lessons if lesson.status == "active" and lesson.signature != signature]
+            matches = self._related(others, work, slots=TASK_LESSONS - len(chosen))
+            chosen.extend((lesson, "meaning") for _, lesson in matches)
         return [(lesson, "standing") for lesson, _ in standing] + chosen[:TASK_LESSONS]
 
     def for_task(self, candidate: Any, *, work: Optional[lesson_match.Work] = None) -> Tuple[List[str], List[str]]:
@@ -715,9 +728,11 @@ class Lessons:
         if not self.enabled or not self.available:
             return [], [], {}
         signature = task_signature(candidate)
-        wanted = [lesson for lesson in self.served() if lesson.status == "active" and lesson.signature != signature]
+        pins = self.standing_ids()
+        available = [lesson for lesson in self.served() if lesson.id not in pins]
+        wanted = [lesson for lesson in available if lesson.status == "active" and lesson.signature != signature]
         work = None
-        if wanted:
+        if wanted and sum(lesson.signature == signature for lesson in available) < TASK_LESSONS:
             from colonymind import usage
             with usage.embedding_task("lesson_match"):
                 work = await self._work(lesson_match.task_text(getattr(candidate, "title", ""),
@@ -744,7 +759,8 @@ class Lessons:
     def _turn(self, query: Any, lessons: Sequence[Lesson], work: Optional[lesson_match.Work], *, session_id: str,
               record: bool, now: datetime | None) -> Tuple[str, List[str]]:
         standing_ids = self.standing_ids()
-        related = self._related([lesson for lesson in lessons if lesson.id not in standing_ids], work)
+        related = self._related([lesson for lesson in lessons if lesson.id not in standing_ids], work,
+                                slots=TURN_LESSONS)
         if not related:
             return "", []
         best = related[0][1]
@@ -917,42 +933,50 @@ class Lessons:
                     self.ledger, owner_id=self.owner_id, lineage=[], evidence=metadata):
                 return "none"
         if verified == "check":
-            return "check" if check_kind(row) in EXTERNAL_CHECKS else "none"
+            return "check" if self._check_passed(row) is not None else "none"
         return verified if verified in VERIFYING_SOURCES else "none"
 
     def _check_passed(self, row: Any) -> Optional[bool]:
         if check_kind(row) not in EXTERNAL_CHECKS:
             return None
         metadata = getattr(row, "result_metadata", None) or {}
-        passed = (metadata.get("check") or {}).get("passed") if isinstance(metadata, dict) else None
+        check = metadata.get("check") if isinstance(metadata, dict) else None
+        passed = check.get("passed") if isinstance(check, dict) else None
         return passed if isinstance(passed, bool) else None
 
     def use_result(self, row: Any) -> Optional[str]:
         """A task or goal that carried a lesson: ``win``, ``loss`` or ``None`` (unscored)."""
         outcome, verdict = getattr(row, "outcome", None), getattr(row, "verdict", None)
         source = self.verified_source(row)
-        passed = self._check_passed(row)
         if outcome == "done":
-            if (verdict in WIN_VERDICTS and source == "owner") or passed is True:
-                return "win"
-            if passed is False or (verdict in LOSS_VERDICTS and source == "owner"):
-                return "loss"
+            # A later owner correction replaces the original check. Never
+            # bypass a rejected hand provenance check via raw metadata.
+            if source == "owner":
+                if verdict in WIN_VERDICTS:
+                    return "win"
+                if verdict in LOSS_VERDICTS:
+                    return "loss"
+            if source == "check":
+                return "win" if self._check_passed(row) else "loss"
             return None
         if outcome == "failed" and source in VERIFYING_SOURCES:
             return "loss"
         return None
 
-    def _use_rows(self, now: datetime) -> List[Any]:
+    def _use_rows(self, now: datetime, *, limit: int | None = None) -> List[Any]:
         rows = getattr(self.store, "lesson_rows", None)
         if not callable(rows):
             return []
-        return [row for row in rows(since=now - TALLY_WINDOW)
+        bounds = {"limit": limit} if limit is not None else {}
+        return [row for row in rows(since=now - TALLY_WINDOW, **bounds)
                 if row.kind in {"task", "goal"} or row.type == USE_TYPE]
 
     def _row_result(self, row: Any) -> Optional[str]:
         if row.type == USE_TYPE:
             use = (row.result_metadata or {}).get("use") if isinstance(row.result_metadata, dict) else None
-            result = use.get("result") if isinstance(use, dict) else None
+            if not isinstance(use, dict) or use.get("verified") != "owner" or not use.get("turn") or not use.get("served"):
+                return None
+            result = use.get("result")
             return result if result in {"win", "loss"} else None
         return self.use_result(row)
 
