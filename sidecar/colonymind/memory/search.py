@@ -406,9 +406,11 @@ async def _select_memory(collected, *, query, selector, timezone_name, current_w
     beliefs, quotations = await producers.read(_prepare_memory, collected, query=query,
         time_query=time_query, current_work_available=current_work_available, now=now, trace=trace,
         default=([], []))
-    selected, content = await selector.select_context(query, beliefs, quotations, limit=limit,
-        current_work_available=current_work_available, max_chars=max_chars,
-        **({'trace': trace} if trace else {}))
+    from .rerank_gate import recall_scope
+    with recall_scope(collected):
+        selected, content = await selector.select_context(query, beliefs, quotations, limit=limit,
+            current_work_available=current_work_available, max_chars=max_chars,
+            **({'trace': trace} if trace else {}))
     if ledger is not None:
         from colonymind.turns.source_annotations import current_candidates
         retained = await producers.read(current_candidates, ledger, selected, **scope, default=[])

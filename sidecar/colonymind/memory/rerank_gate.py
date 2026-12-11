@@ -4,8 +4,8 @@ A reranker server may not cancel a call its client gave up on: it computes the a
 waits behind that unfinished work. The per-turn judge, which runs after recall, then tends to miss its own deadline
 whenever recall missed.
 
-So recall and the judge start a call only when their reranker is idle. A caller that finds the gate held skips
-reranking (``RerankBusy``) and uses its fallback at once instead of queueing behind work the server has not finished.
+Recall and the judge start a call only when their reranker is idle. A concurrent recall of the same ranked input
+in the same audience can join an active recall. All other callers skip at once (``RerankBusy``).
 
 Recall's call is shielded: it keeps the reranker (this gate) until the server answers, whether or not recall still
 waits, bounded by ``COLONYMIND_RERANK_HOLD_LIMIT_MS`` (default 30,000, the remote provider's own HTTP timeout), so
@@ -28,6 +28,10 @@ The gate is process-wide: one per reranker object, shared by every recall and ju
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
 import math
 import os
 import threading
@@ -36,6 +40,44 @@ from typing import Any, Awaitable, Callable
 
 HOLD_ENV = "COLONYMIND_RERANK_HOLD_LIMIT_MS"
 DEFAULT_HOLD_MS = 30_000
+_SCOPE = ContextVar("rerank_recall_scope", default=None)
+
+
+@contextmanager
+def recall_scope(collected):
+    """Bind the authenticated audience for selection, after candidate filtering."""
+    scope = None
+    if collected.contact_id and collected.session_id and collected.group != "":
+        scope = (id(collected.ledger), collected.contact_id, collected.session_id, collected.group,
+                 collected.watermark)
+    token = _SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
+
+def _match_key(fn, query, documents):
+    """Use exact strings in submission order, only while callers overlap. Never log this key."""
+    scope = _SCOPE.get()
+    if scope is None or type(query) is not str or any(type(doc) is not str for doc in documents):
+        return None
+    # A bound method is a new object at each lookup. Do not merge two methods on one provider.
+    return (scope, id(getattr(fn, "__self__", None)), id(getattr(fn, "__func__", fn)),
+            query, tuple(documents))
+
+
+@dataclass(repr=False)
+class _Flight:
+    task: asyncio.Task
+    key: tuple | None
+    waiters: int = 1
+    shared: bool = False
+
+    def result(self):
+        answer = self.task.result()
+        # One caller may modify returned rows before another caller resumes.
+        return deepcopy(answer) if self.shared else answer
 
 
 class RerankBusy(RuntimeError):
@@ -56,28 +98,46 @@ class RerankGate:
     """The one call in flight on a reranker, if any."""
 
     def __init__(self) -> None:
-        self._task: asyncio.Task | None = None
+        self._flight: _Flight | None = None
         self._lock = threading.Lock()
 
     def busy(self) -> bool:
-        task = self._task
-        if task is None or task.done():
+        flight = self._flight
+        if flight is None or flight.task.done():
             return False
         try:
-            return not task.get_loop().is_closed()
+            return not flight.task.get_loop().is_closed()
         except Exception:
             return False
 
     def start(self, call: Callable[[], Awaitable[Any]]) -> asyncio.Task | None:
         """Start ``call()`` when the reranker is idle and return its task, which holds the gate until it ends or is
         released (``release``); None when an earlier call is still in flight."""
+        flight, _ = self.acquire(call, None)
+        return flight.task if flight else None
+
+    def acquire(self, call, key) -> tuple[_Flight | None, bool]:
+        """Return the active flight and whether this caller joined it."""
         with self._lock:
             if self.busy():
-                return None
+                current = self._flight
+                if (key is not None and current.waiters and current.task.get_loop() is asyncio.get_running_loop()
+                        and current.key == key):
+                    current.waiters += 1
+                    current.shared = True
+                    return current, True
+                return None, False
             task = asyncio.ensure_future(self._held(call))
-            self._task = task
+            self._flight = flight = _Flight(task, key)
         task.add_done_callback(self._released)
-        return task
+        return flight, False
+
+    def detach(self, flight: _Flight) -> None:
+        with self._lock:
+            flight.waiters -= 1
+            if not flight.waiters:
+                # A timed-out recall still holds the server, but is no longer joinable.
+                flight.key = None
 
     @staticmethod
     async def _held(call):
@@ -86,22 +146,22 @@ class RerankGate:
     def release(self, task: asyncio.Task) -> None:
         """Free the gate from ``task`` at once and cancel it: its caller has no use for the answer."""
         with self._lock:
-            if self._task is task:
-                self._task = None
+            if self._flight is not None and self._flight.task is task:
+                self._flight = None
         task.cancel()
 
     def _released(self, task: asyncio.Task) -> None:
         with self._lock:
-            if self._task is task:
-                self._task = None
+            if self._flight is not None and self._flight.task is task:
+                self._flight = None
         if not task.cancelled():
             task.exception()  # retrieved here: its caller may have stopped waiting for it
 
     async def idle(self) -> None:
         """Wait until no call is in flight (tests; an orderly shutdown)."""
-        task = self._task
-        if task is not None and not task.done():
-            await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+        flight = self._flight
+        if flight is not None and not flight.task.done():
+            await asyncio.gather(asyncio.shield(flight.task), return_exceptions=True)
 
 
 _GATES: "weakref.WeakKeyDictionary[Any, RerankGate]" = weakref.WeakKeyDictionary()
@@ -126,30 +186,47 @@ def gate_for(rerank_fn) -> RerankGate:
 
 async def rerank_once(rerank_fn, query: str, documents: list, *, timeout_s: float,
                       late: Callable[[asyncio.Future], Awaitable[bool]] | None = None,
-                      started: Callable[[], None] | None = None, hold: bool = True) -> tuple[Any, bool]:
+                      started: Callable[[], None] | None = None, hold: bool = True,
+                      joined: Callable[[], None] | None = None) -> tuple[Any, bool]:
     """``(results, late)``: the reranker's answer within ``timeout_s``, or after it within ``late``'s window.
 
-    Raises ``RerankBusy`` at once when an earlier call is still in flight, and ``TimeoutError`` when the answer
+    Raises ``RerankBusy`` at once for an unrelated or abandoned flight, and ``TimeoutError`` when the answer
     is not in by then. With ``hold`` (recall) the call is never cancelled by its caller: it holds the gate until the
     server answers or the hold limit passes. Without it (the judge) a call its caller stopped waiting for, past its
     window or cancelled, is cancelled and frees the gate at once. ``started`` is called once the call has started
-    (the documents are sent), before its answer is awaited; never when it is skipped (busy, or no time left).
+    (the documents are sent). Concurrent exact duplicates in ``recall_scope`` call ``joined`` instead. Each caller
+    retains its own timeout and late-answer window. The judge and unscoped callers never share.
     """
     if timeout_s <= 0:
         raise TimeoutError("no time left for the rerank")
     gate = gate_for(rerank_fn)
-    task = gate.start(lambda: rerank_fn(query, documents, top_k=len(documents)))
-    if task is None:
+    key = _match_key(rerank_fn, query, documents) if hold else None
+    # Snapshot the same ordered batch used for matching before the first await.
+    batch = list(documents) if key is not None else documents
+    flight, shared = gate.acquire(lambda: rerank_fn(query, batch, top_k=len(batch)), key)
+    if flight is None:
         raise RerankBusy("the reranker is still answering an earlier call")
+    task = flight.task
     try:
-        if started is not None:
-            started()
+        callback = joined if shared else started
+        if callback is not None:
+            callback()
         done, _ = await asyncio.wait({task}, timeout=timeout_s)
         if task in done:
-            return task.result(), False
-        if late is not None and await late(task):
-            return task.result(), True
+            return flight.result(), False
+        if late is not None:
+            # Even a late-window callback that cancels its argument cannot cancel another caller.
+            answer = asyncio.shield(task)
+            try:
+                if await late(answer):
+                    return flight.result(), True
+            finally:
+                if not answer.done():
+                    answer.cancel()
+                elif not answer.cancelled():
+                    answer.exception()
         raise TimeoutError("the reranker did not answer within %.0f ms" % (timeout_s * 1000))
     finally:
+        gate.detach(flight)
         if not hold and not task.done():
             gate.release(task)
