@@ -9,7 +9,6 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from functools import wraps
 import hashlib
-import importlib
 import json
 import logging
 import os
@@ -22,7 +21,7 @@ from typing import Any
 import uuid
 import weakref
 
-from . import wrap
+from . import native_compat, wrap
 
 logger = logging.getLogger(__name__)
 
@@ -179,18 +178,17 @@ class ControllerClient:
 class NativeHermes:
     """The six plugin seams pinned by the source compatibility tests."""
     def __init__(self):
-        self.delegate_module = importlib.import_module('tools.delegate_tool')
-        self.async_module = importlib.import_module('tools.async_delegation')
-        self.policy = importlib.import_module('tools.delegate_tool_config')
-        self.registry = importlib.import_module('tools.delegate_tool_registry')
-        self.results_module = importlib.import_module('tools.delegate_tool_results')
-        child_run = importlib.import_module('tools.delegate_tool_child_run')
+        self.delegate_module = native_compat.module('spawn')
+        self.async_module = native_compat.module('background')
+        self.policy = native_compat.module('config')
+        self.registry = native_compat.module('registry')
+        self.results_module = native_compat.module('results')
+        child_run = native_compat.module('child_run')
         self.inactivity_timeout = callable(getattr(child_run._ChildRun, 'wait_liveness_aware', None))
 
     def context(self, parent):
         from gateway.session_context import get_session_env
-        from tools.delegate_tool_dispatch import _capture_origin
-        origin = _capture_origin()
+        origin = native_compat.module('batch')._capture_origin()
         chat_type = get_session_env('HERMES_SESSION_CHAT_TYPE').strip().lower()
         platform = get_session_env('HERMES_SESSION_PLATFORM')
         turn_id = getattr(parent, '_current_turn_id', '') or ''
@@ -217,10 +215,9 @@ class NativeHermes:
 
     def push_supported(self, context):
         from gateway.session_context import async_delivery_supported
-        from tools.delegate_tool_dispatch import _resolve_async_wake_sid
         # Hermes' resolver catches some errors permissively. Explicit capability
         # is required as well as its empty-string push target.
-        return bool(async_delivery_supported()) and _resolve_async_wake_sid(
+        return bool(async_delivery_supported()) and native_compat.module('batch')._resolve_async_wake_sid(
             context.get('wake_sid',''), context.get('history_delivery',False)) == ''
 
     def capture_context(self):
@@ -1263,8 +1260,7 @@ class Runtime:
             for name,(original,installed) in self._wrapped_async.items():
                 if getattr(self.native.async_module,name) is installed:
                     setattr(self.native.async_module,name,original)
-            if getattr(self.native.delegate_module.delegate_task,'_hands_runtime',None) is self:
-                self.native.delegate_module.delegate_task=self.original_delegate
+            native_compat.restore_delegate(self)
             try:
                 lookup=getattr(self.native,'tool_entry',None)
                 entry=lookup('delegate_task') if callable(lookup) else None
@@ -1280,7 +1276,7 @@ class Runtime:
 def refuse_delegation(owner=None, context=None):
     """Replace native delegation with a refusal: no hands controls, no delegation."""
     try:
-        module = owner.native.delegate_module if owner is not None else importlib.import_module('tools.delegate_tool')
+        module = owner.native.delegate_module if owner is not None else native_compat.module('spawn')
         runtime=getattr(module.delegate_task,'_hands_runtime',None)
         if owner is not None and runtime is not None and runtime is not owner:
             return  # A late abandoned loader cannot replace its successor.
@@ -1292,7 +1288,7 @@ def refuse_delegation(owner=None, context=None):
         def refused(*args, **kwargs):
             return json.dumps({'error':'hands runtime unavailable','retry':False})
         refused._hands_native = runtime.original_delegate if runtime else getattr(current, '_hands_native', current)
-        module.delegate_task = refused
+        native_compat.replace_delegate(module, refused)
     except ImportError:
         pass
 

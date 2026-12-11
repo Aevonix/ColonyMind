@@ -146,8 +146,8 @@ def test_pinned_native_request_chain_preserves_front_caps_and_audio(guarded, mon
     if not configured:
         pytest.skip("integrator: set HERMES_SOURCE_ROOT to the pinned Hermes checkout")
     source = Path(configured)
-    from hermes_source import assert_supported_source
-    assert_supported_source(source)
+    from hermes_source import assert_hands_source
+    assert_hands_source(source)
     name = "_hands_front_native_middleware"
     spec = importlib.util.spec_from_file_location(name, source / "hermes_cli/middleware.py")
     native = importlib.util.module_from_spec(spec)

@@ -77,8 +77,8 @@ def reconcile(runtime, ledger_lookup: Callable[[str], dict | None] | None = None
     No callback here dispatches, continues or retries a tool.
     """
     if ledger_lookup is None:
-        from tools.async_delegation import get_durable_delegation
-        ledger_lookup = get_durable_delegation
+        from . import native_compat
+        ledger_lookup = native_compat.module("background").get_durable_delegation
     attempts = {}
     for row in runtime.spool.records():
         parts = row["path"].strip("/").split("/")
