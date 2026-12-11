@@ -436,26 +436,27 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                 hand_id = "h-" + secrets.token_hex(6)
                 default_name = f"{kind}-{task_id[2:8]}" if not old else f"{old['name'].rsplit('-', 1)[0]}-{attempt_no}"
                 name = await self._valid_name(item.name or default_name, task_id)
-                role, effort = matrix.route(kind, self.config)
+                role, effort = matrix.route(kind, self.config, requested_effort=item.effort)
                 allowance = budgets.attempt(self.config, kind, effort)
-                configured = self.config["contracts"]
-                chain = self.config.get("routes", {}).get(role, [role] if role in configured else [])
-                if isinstance(chain, str):
-                    chain = [chain]
-                excluded = old["families_used"] if kind == "verify" and old else []
-                valid, dropped = contracts.validate_chain(chain, configured, needs=task["needs"], kind=kind,
-                    input_tokens=len((item.goal + item.context).encode()),
-                    growth_tokens=self.config.get("context_growth_tokens", {}).get(kind, 0), excluded_families=excluded)
-                provider = valid[0] if valid else None
-                contract = {"provider": provider, "version": str(configured[provider]["version"])} if provider else None
+                brief = await self._brief(body, item, task, name, allowance)
+                excluded = set()
+                if kind == "verify" and old:
+                    producers = await self.all("SELECT families_used FROM hands WHERE task_id=? AND kind!='verify'",
+                                               (task_id,))
+                    excluded = {family for row in producers for family in row["families_used"]}
+                valid, dropped, routing = contracts.plan_routes(
+                    self.config, role, kind, effort, task["needs"], brief, excluded)
+                contract = ({"provider": valid[0], "version": routing["candidates"][valid[0]]["version"]}
+                            if valid else None)
                 await self.insert("hands", id=hand_id, task_id=task_id, attempt=attempt_no, intent_version=task["intent_version"],
                                   name=name, kind=kind, effort=effort, role=role, contract=contract,
                                   parent_session=body.parent_session, origin_ref=task["origin_ref"], priority=task["priority"],
                                   executor="hermes_kanban" if task["origin"] == "mind" else "hermes_delegation",
                                   epoch={"owner_pid": 0, "owner_started_at": 0.0}, budgets=allowance,
                                   continues=old["id"] if old else None,
-                                  decisions={"decision_ids": body.decision_ids, "static_effort": 2, "served_effort": 2,
+                                  decisions={"decision_ids": body.decision_ids, "static_effort": effort, "served_effort": effort,
                                              "control": True, "chain": valid, "dropped": dropped, "workdir": item.workdir,
+                                             "routing": routing,
                                              "acceptance": task["intents"][str(task["intent_version"])]["acceptance"],
                                              **({"definition_snapshot": snapshot} if snapshot else {}),
                                              **({'queue_return_ref': plain(body.origin_ref)} if queued_request else {}),
@@ -487,8 +488,9 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                         await self.log(hand_id, "reconciled_continuation", {"previous": old["id"] if old else ""})
                         for previous in unreconciled:
                             await self.update("hands", "id", previous["id"], decisions={**previous["decisions"], "effect_reconciled": True})
-                    family = configured[provider]["family"]
-                    admitted, reason, token = await admission.reserve(self, hand, task, family, charge=not queued_request)
+                    admitted, reason, token = await admission.reserve(self, hand, task, charge=not queued_request)
+                    if admitted == "start":
+                        contract = (await self.get_hand(hand_id))["contract"]
                 if queued_request:
                     await self.update('definition_task_dispatch', 'task_id', task_id, hand_id=hand_id)
                     if admitted != 'start':
@@ -502,7 +504,7 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                 await self.log(hand_id, "plan", {"admit": admitted, "reason": reason})
                 plans.append({"task_id": task_id, "hand_id": hand_id, "name": name, "kind": kind, "effort": effort,
                               "risk": task["risk"], "role": role, "contract": contract, "budgets": allowance,
-                              "brief": await self._brief(body, item, task, name, allowance),
+                              "brief": brief,
                               "admit": admitted, "reason": reason, "lease_token": token})
             return {"plans": plans}
         return await self.write(key, "/plan", body, apply)
@@ -897,10 +899,9 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                 if (self.clock() - self.parse_time(hand["created_at"])).total_seconds() >= deadline:
                     await self._end(hand, "expired", "queue_deadline")
                     continue
-                provider = (hand["contract"] or {}).get("provider")
-                if provider not in self.config["contracts"] or not self.enabled:
+                if not self.enabled:
                     continue
-                admitted, _, _ = await admission.reserve(self, hand, task, self.config["contracts"][provider]["family"])
+                admitted, _, _ = await admission.reserve(self, hand, task)
                 if admitted == "start":
                     reserved.append(hand["id"])
             overdue, retention = [], {"events": 0, "tasks": 0, "hands": 0, "replays": 0}

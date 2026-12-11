@@ -48,6 +48,51 @@ REFUSAL_HINTS = {
 }
 
 
+def _bind_reservation(plan, row):
+    """Use the controller's latest route, including a later queue promotion."""
+    saved = row.get('decisions') or {}
+    if 'routing' not in saved:
+        if 'routing' in plan:
+            raise ValueError('missing route decision')
+        return  # compatible with a legacy controller
+    routing = saved['routing']
+    plan['routing'] = routing
+    if plan.get('admit') != 'start':
+        return
+    lease, ref = saved['admission'], row['contract']
+    candidate = routing['candidates'][ref['provider']]
+    if (lease.get('lease_token') != plan['lease_token']
+            or any(lease[key] != ref[key] for key in ('provider', 'version'))
+            or candidate['version'] != ref['version'] or candidate['family'] != lease['family']
+            or candidate['family'] in routing['excluded_families']
+            or routing['effort'] != plan['effort']):
+        raise ValueError('reservation mismatch')
+    plan['contract'] = {'provider': ref['provider'], 'version': ref['version']}
+
+
+def _provider(candidate):
+    return candidate.get('contract_provider') or candidate.get('provider')
+
+
+def _reserved_credentials(candidates, plan, contracts):
+    """Bind the lease to one provider. Switching engines requires new admission."""
+    ref = plan['contract']
+    name = ref['provider']
+    contract = contracts[name]
+    routing = plan['routing']
+    booked = routing['candidates'][name]
+    matches = [candidate for candidate in candidates if _provider(candidate) == name]
+    if len(matches) != 1:
+        raise ValueError('reserved provider unavailable or ambiguous')
+    selected = matches[0]
+    live = selected.get('contract', contract)
+    if (not selected.get('provider') or selected.get('effort', plan['effort']) != plan['effort']
+            or any(c['version'] != ref['version'] or c['family'] != booked['family']
+                   for c in (contract, live))):
+        raise ValueError('reserved contract changed')
+    return dict(selected, fallback_providers=[])
+
+
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
@@ -505,33 +550,50 @@ class Runtime:
                 self._schema_verdicts[key] = (hand, verdict, local_hold)
 
     def _route(self, plan, task):
-        route = dict(wrap.resolve(plan.get('role') or task.get('kind') or 'deep', int(plan.get('effort',2))))
+        route = dict(wrap.resolve(plan.get('role') or task.get('kind') or 'deep', int(plan.get('effort', 2))))
         credentials = dict(route.get('credentials_cfg', route))
         contracts = self.config.get('contracts', {})
-        needs = set(task.get('needs') or [])
+        routing = plan.get('routing')
+        audio_tool = None
+        if routing is not None:
+            candidates = [credentials, *credentials.get('fallback_providers', [])]
+            credentials = _reserved_credentials(candidates, plan, contracts)
+            audio_tool = routing['candidates'][plan['contract']['provider']]['audio_tool']
+            if audio_tool:
+                from .allow import check_tool
+                hand = self.registry.get(plan['hand_id'])
+                audio = self.config.get('modality_tools', {}).get('audio', {})
+                if (hand is None or audio_tool != audio.get('tool') or hand.kind not in audio.get('kinds', [])
+                        or self.native.tool_entry(audio_tool) is None or check_tool(hand, audio_tool, {})):
+                    raise ValueError('required audio tool unavailable')
+
+        needs = set(routing['needs'] if routing is not None else task.get('needs') or [])
+        required = {'text'} | ({'image'} if 'vision' in needs else set())
+        if 'audio' in needs and not audio_tool:
+            required.add('audio')
+        tools = routing is None or routing['requires_tools'] or audio_tool
+        growth = routing['growth_tokens'] if routing is not None else 0
+
         def valid(candidate):
-            provider = candidate.get('provider')
-            contract = contracts.get(provider)
-            if not isinstance(contract, dict):
+            contract = contracts.get(_provider(candidate))
+            if not isinstance(contract, dict) or not required <= set(contract.get('modalities', [])):
                 return False
-            required = {'text'} | ({'image'} if 'vision' in needs else set()) | ({'audio'} if 'audio' in needs else set())
-            if not required <= set(contract.get('modalities', [])):
+            qualification = contract.get('tool_calls')
+            if tools and qualification not in (True, 'qualified') and not (
+                    isinstance(qualification, dict) and qualification.get('qualified') is True):
                 return False
-            if contract.get('tool_calls') not in (True, 'qualified') and not (
-                isinstance(contract.get('tool_calls'), dict) and contract['tool_calls'].get('qualified') is True):
-                return False
-            # Conservative character bound needs no tokenizer and never understates
-            # the byte length of a brief. Growth uses the contracted output cap.
-            size = len(str(plan.get('brief','')).encode()) + int(contract.get('max_output_tokens',0))
-            return int(contract.get('context_tokens',0)) >= size and bool(contract.get('version'))
+            size = len(str(plan.get('brief', '')).encode()) + growth + int(contract.get('max_output_tokens', 0))
+            return int(contract.get('context_tokens', 0)) >= size and bool(contract.get('version'))
+
         if not valid(credentials):
             raise ValueError('contract')
         credentials['fallback_providers'] = [dict(c) for c in credentials.get('fallback_providers', []) if valid(c)]
-        plan['contract'] = {'provider':credentials['provider'], 'version':contracts[credentials['provider']]['version']}
-        plan['route_contract'] = deepcopy(contracts[credentials['provider']])
-        # Keep only routing identity in memory; credentials never enter the spool.
-        plan['routes'] = [{**{k:c[k] for k in ('provider','model','base_url') if k in c},
-                           'contract':{'provider':c['provider'],'version':contracts[c['provider']]['version']}}
+        provider = _provider(credentials)
+        plan['contract'] = {'provider': provider, 'version': contracts[provider]['version']}
+        plan['route_contract'] = deepcopy(contracts[provider])
+        # Keep only routing identity in memory. Credentials never enter the spool.
+        plan['routes'] = [{**{k: c[k] for k in ('provider', 'model', 'base_url') if k in c},
+                           'contract': {'provider': _provider(c), 'version': contracts[_provider(c)]['version']}}
                           for c in [credentials, *credentials['fallback_providers']]]
         return credentials
 
@@ -540,10 +602,11 @@ class Runtime:
         # plan is reconciled explicitly, never confused with a remote reservation.
         digest = hashlib.sha256(key.encode()).hexdigest()[:12]
         kind = task.get('kind') or 'deep'
+        effort = task.get('effort') if task.get('effort') is not None else 2
         from .budgets import default_budget
         return {'task_id':'t-'+digest,'hand_id':'h-'+digest,'name':task.get('name') or kind+'-'+digest[:4],
-                'kind':kind,'effort':task.get('effort') or 2,'role':kind, 'risk':task.get('risk') or 'normal',
-                'budgets':default_budget(kind, task.get('effort') or 2),
+                'kind':kind,'effort':effort,'role':kind, 'risk':task.get('risk') or 'normal',
+                'budgets':default_budget(kind, effort),
                 'brief':'You are doing one piece of your own work. Report receipts and uncertainty. '
                         'Do not send messages or change memory. Ask before floor effects.\n' + task['goal'],
                 'admit':'start','lease_token':'local-'+digest,'local':True}
@@ -628,6 +691,7 @@ class Runtime:
                             if not isinstance(version,int) or isinstance(version,bool) or version < 1:
                                 raise ValueError('intent version unavailable')
                             plan['intent_version'] = version
+                            _bind_reservation(plan, row)
                             saved = row.get('decisions', {})
                             if saved.get('definition_snapshot') is not None:
                                 from .definitions import compile_policy
@@ -696,7 +760,7 @@ class Runtime:
         credentials = None
         if not reason:
             try:
-                credentials = self._route(plan,task)
+                credentials = self._route(plan, task)
             except Exception:
                 reason = 'contract'
         if reason:
@@ -745,6 +809,12 @@ class Runtime:
                 hand.status = 'reserved'
                 plan = hand.plan
                 plan.update(admit='start', lease_token=token, reason=None)
+                try:
+                    _bind_reservation(plan, row)
+                except (KeyError, ValueError, TypeError):
+                    hand.status = 'refused'
+                    self._release(hand, 'contract')
+                    continue
                 version = row.get('intent_version')
                 if isinstance(version,int) and not isinstance(version,bool) and version >= 1:
                     plan['intent_version'] = version
