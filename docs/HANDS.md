@@ -244,8 +244,11 @@ of the assembled brief as tokens and reserves the contracted output plus optiona
 
 `hands.modality_tools.audio` can specify a `tool` name and a list of `kinds`
 that may use it in place of native audio when supplied with a file or transcript.
-The executor checks tool registration and the existing hand policy. This setting
-grants no tool permissions. Native audio remains the default requirement.
+Native audio remains the default requirement. For `media`, configuring a trusted
+audio tool and including `media` in `kinds` enables just that tool when the
+reserved provider needs it for an audio task. The executor checks registration
+in the active profile. Global exclusions, Hand definition restrictions and
+workspace checks still apply. Other kinds retain their existing tool policies.
 
 ### Engine admission
 

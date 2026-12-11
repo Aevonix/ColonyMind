@@ -456,7 +456,7 @@ def pre_tool_call(runtime: Any, tool_name: str = "", args=None, session_id: str 
         if hand is not None and ('definition_policy' in hand.plan or 'definition_snapshot' in hand.plan
                                  or hand.plan.get('task', {}).get('hand')):
             from .allow import check_tool
-            reason = check_tool(hand, tool_name, args)
+            reason = check_tool(hand, tool_name, args, config=getattr(runtime, "config", None))
             if reason:
                 return refuse(hand, reason, ids.get("tool_call_id", ""))
         if hand is None and owner_started_turn(runtime, session_id, ids.get("turn_id", "")):

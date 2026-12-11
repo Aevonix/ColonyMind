@@ -20,7 +20,21 @@ BLOCKED = frozenset({"send_message", "clarify", "delegate_task", "cronjob", "sch
     "colonymind_self", "colonymind_reminder", "colonymind_hands", "colonymind_task", "colonymind_action"})
 
 
-def check_tool(hand: Any, tool_name: str, args: dict[str, Any]) -> str | None:
+def _reserved_media_audio(hand: Any, tool_name: str, config: dict | None) -> bool:
+    """Match the operator's current media tool and the selected reservation."""
+    audio = (config or {}).get("modality_tools", {}).get("audio", {})
+    if (hand.kind != "media" or not tool_name or tool_name != audio.get("tool")
+            or "media" not in audio.get("kinds", [])):
+        return False
+    plan = hand.plan
+    routing = plan.get("routing") or {}
+    provider = (plan.get("contract") or {}).get("provider")
+    candidate = routing.get("candidates", {}).get(provider, {})
+    return bool(provider and "audio" in routing.get("needs", [])
+                and candidate.get("audio_tool") == tool_name)
+
+
+def check_tool(hand: Any, tool_name: str, args: dict[str, Any], *, config: dict | None = None) -> str | None:
     if hand.blocked or hand.activity in WAITING or hand.status in TERMINAL:
         return ended_message(hand)
     if tool_name in BLOCKED or tool_name.startswith(("colonymind_secret", "colonymind_people", "colonymind_memory_write")):
@@ -33,7 +47,7 @@ def check_tool(hand: Any, tool_name: str, args: dict[str, Any]) -> str | None:
             return restricted
     if hand.kind in SHELL_KINDS:
         return None
-    if tool_name not in ALLOW.get(hand.kind, frozenset()):
+    if tool_name not in ALLOW.get(hand.kind, frozenset()) and not _reserved_media_audio(hand, tool_name, config):
         return f"{tool_name} is outside this hand's allow-list"
     if hand.kind == "media" and tool_name in {"write_file", "edit_file", "image_generate"}:
         workspace = hand.plan.get("workspace") or hand.plan.get("workdir") or hand.plan.get("cwd")
@@ -56,7 +70,7 @@ def pre_tool_call(runtime: Any, tool_name: str, args: dict[str, Any] | None = No
         if hand is None:
             return block("unbound hand session: tool refused") if is_child_context(**ids) else None
         with hand.lock:
-            reason = check_tool(hand, tool_name, args or {})
+            reason = check_tool(hand, tool_name, args or {}, config=getattr(runtime, "config", None))
         return refuse(hand, reason, ids.get("tool_call_id", "")) if reason else None
     except Exception:
         logger.exception("hand allow-list check failed")

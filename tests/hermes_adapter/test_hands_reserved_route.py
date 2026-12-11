@@ -1,6 +1,7 @@
 """A physical endpoint is selected once, inside the controller's transaction."""
 
 import importlib
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -88,5 +89,52 @@ def test_fallback_through_audio_tool_requires_available_and_permitted_tool(route
     runtime.native.tool_entry = lambda tool: object()
     assert dispatch.Runtime._route(runtime, plan, {})["provider"] == "host-replica"
     hand.kind = "research"
+    with pytest.raises(ValueError):
+        dispatch.Runtime._route(runtime, plan, {})
+
+
+def test_media_audio_is_limited_to_the_live_reserved_tool(route, monkeypatch):
+    dispatch, runtime, plan, row, _ = route
+    package = dispatch.__package__
+    allow = importlib.import_module(package + ".allow")
+    state = importlib.import_module(package + ".budgets").HandState
+    runtime.config["modality_tools"] = {"audio": {"tool": "listen", "kinds": ["media"]}}
+    row["decisions"]["routing"]["needs"] = ["audio"]
+    row["decisions"]["routing"]["candidates"]["replica"]["audio_tool"] = "listen"
+    dispatch._bind_reservation(plan, row)
+    hand = state(hand_id=plan["hand_id"], kind="media", plan=plan)
+    runtime.registry = SimpleNamespace(get=lambda _: hand, for_session=lambda *a, **kw: hand)
+    # Host plugin tools are profile-scoped and absent from the global built-in map.
+    registry = SimpleNamespace(_tools={}, get_entry=lambda name: object() if name == "listen" else None)
+    monkeypatch.setitem(sys.modules, "tools.registry", SimpleNamespace(registry=registry))
+    runtime.native = object.__new__(dispatch.NativeHermes)
+    assert dispatch.Runtime._route(runtime, plan, {})["provider"] == "host-replica"
+    assert allow.pre_tool_call(runtime, "listen", session_id="child") is None
+    assert allow.check_tool(hand, "listen", {})  # no implicit grant
+    assert allow.check_tool(hand, "terminal", {}, config=runtime.config)
+    assert allow.check_tool(hand, "write_file", {}, config=runtime.config)
+    plan["definition_policy"] = {"tools": ["read_file"]}
+    assert allow.check_tool(hand, "listen", {}, config=runtime.config)
+    del plan["definition_policy"]
+    runtime.config["modality_tools"]["audio"]["kinds"].clear()
+    assert allow.check_tool(hand, "listen", {}, config=runtime.config)
+
+
+@pytest.mark.parametrize("problem", ["unselected", "other_task", "blocked", "other_tool"])
+def test_media_tool_requires_a_matching_audio_reservation(route, problem):
+    dispatch, runtime, plan, row, _ = route
+    tool = "send_message" if problem == "blocked" else "listen"
+    runtime.config["modality_tools"] = {"audio": {"tool": tool, "kinds": ["media"]}}
+    routing = row["decisions"]["routing"]
+    routing["needs"] = [] if problem == "other_task" else ["audio"]
+    routing["candidates"]["replica"]["audio_tool"] = tool
+    dispatch._bind_reservation(plan, row)
+    runtime.native.tool_entry = lambda name: object()
+    hand = SimpleNamespace(plan=plan, kind="media", blocked=False, activity=None, status="reserved")
+    runtime.registry = SimpleNamespace(get=lambda _: hand)
+    if problem == "other_tool":
+        runtime.config["modality_tools"]["audio"]["tool"] = "other"
+    elif problem == "unselected":
+        hand.plan = dict(plan, contract={"provider": "different"})
     with pytest.raises(ValueError):
         dispatch.Runtime._route(runtime, plan, {})

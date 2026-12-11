@@ -15,6 +15,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from typing import Any
@@ -189,7 +190,6 @@ class NativeHermes:
     def context(self, parent):
         from gateway.session_context import get_session_env
         from tools.delegate_tool_dispatch import _capture_origin
-        import sys
         origin = _capture_origin()
         chat_type = get_session_env('HERMES_SESSION_CHAT_TYPE').strip().lower()
         platform = get_session_env('HERMES_SESSION_PLATFORM')
@@ -242,7 +242,9 @@ class NativeHermes:
 
     def tool_entry(self, name):
         from tools.registry import registry
-        return registry._tools.get(name)
+        # Profile-scoped registrations never enter the legacy global map.
+        lookup = getattr(registry, 'get_entry', None)
+        return lookup(name) if callable(lookup) else registry._tools.get(name)
 
     def ledger(self, ident):
         return self.async_module.get_durable_delegation(ident)
@@ -563,8 +565,9 @@ class Runtime:
                 from .allow import check_tool
                 hand = self.registry.get(plan['hand_id'])
                 audio = self.config.get('modality_tools', {}).get('audio', {})
-                if (hand is None or audio_tool != audio.get('tool') or hand.kind not in audio.get('kinds', [])
-                        or self.native.tool_entry(audio_tool) is None or check_tool(hand, audio_tool, {})):
+                if (hand is None or 'audio' not in routing['needs'] or audio_tool != audio.get('tool')
+                        or hand.kind not in audio.get('kinds', []) or self.native.tool_entry(audio_tool) is None
+                        or check_tool(hand, audio_tool, {}, config=self.config)):
                     raise ValueError('required audio tool unavailable')
 
         needs = set(routing['needs'] if routing is not None else task.get('needs') or [])
@@ -818,9 +821,9 @@ class Runtime:
                 version = row.get('intent_version')
                 if isinstance(version,int) and not isinstance(version,bool) and version >= 1:
                     plan['intent_version'] = version
-                parent = self.parents.get(hand.parent_session_id)
+                parent = self._find_parent(hand.parent_session_id)
                 context = self.contexts.get(hand.parent_session_id)
-                if parent is None or context is None or not self.authorized_owner(hand.parent_session_id):
+                if parent is None or context is None:
                     hand.status = 'refused'
                     self._release(hand, 'parent_unavailable')
                     continue
@@ -1151,15 +1154,36 @@ class Runtime:
         except Exception:
             pass
 
+    def _live_gateway(self):
+        """Prefer the dispatch hook. A profile reload can precede the next ingress."""
+        runner = self.gateway() if self.gateway else None
+        if runner is not None:
+            return runner
+        # Compatibility with a running Hermes gateway. Never start or import one.
+        ref = getattr(sys.modules.get('gateway.run'), '_gateway_runner_ref', None)
+        try:
+            return ref() if callable(ref) else None
+        except Exception:
+            return None
+
+    def _find_parent(self, session_id):
+        """Recover only the exact live top-level parent, preserving its saved turn context."""
+        if not self.authorized_owner(session_id):
+            return None
+
+        def matches(agent):
+            return getattr(agent, 'session_id', None) == session_id and not getattr(agent, '_delegate_depth', 0)
+
+        parent = self.parents.get(session_id)
+        if matches(parent):
+            return parent
+        running = getattr(self._live_gateway(), '_running_agents', {}) or {}
+        matches_live = [agent for agent in list(running.values()) if matches(agent)]
+        return matches_live[0] if len(matches_live) == 1 else None
+
     def current_parent(self, session_id='', **kwargs):
         try:
-            if not self.authorized_owner(session_id):
-                return
-            gateway=self.gateway() if self.gateway else None
-            parent=self.parents.get(session_id)
-            if parent is None:
-                parent=next((a for a in getattr(gateway,'_running_agents',{}).values()
-                             if getattr(a,'session_id',None)==session_id),None)
+            parent = self._find_parent(session_id)
             if parent is not None:
                 self.remember_parent(parent)
         except Exception:
