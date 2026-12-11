@@ -281,10 +281,11 @@ def test_empty_digest_is_not_duplicate(rig):
     assert rig.guard.finalize_response('Answer', session_id='owner-session', turn_id='turn-1') is None
 
 
-def test_silent_reply_never_communicates_obligation(rig):
+@pytest.mark.parametrize("marker", ["[SILENT]", "NO_REPLY", "`NO_REPLY`", "```text\nNO_REPLY\n```", "[SILENT] skipped"])
+def test_silent_reply_never_communicates_obligation(rig, marker):
     rig.client.rows = result_rows(1)
     review_turn(rig)
-    rig.guard.post_llm_call(session_id='owner-session', turn_id='turn-1', assistant_response='[SILENT]')
+    rig.guard.post_llm_call(session_id='owner-session', turn_id='turn-1', assistant_response=marker)
     rig.guard.on_session_end(session_id='owner-session', turn_id='turn-1', completed=True, failed=False, interrupted=False)
     assert not any(p.endswith('/communicate') for p, _, _ in rig.client.writes)
 

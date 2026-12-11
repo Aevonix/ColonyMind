@@ -65,6 +65,16 @@ def _text(value):
     return ''
 
 
+def silent_reply(text):
+    """Recognize the gateway's suppressed final replies, including Markdown wrappers."""
+    value = (text or '').strip()
+    fenced = re.fullmatch(r"```[a-zA-Z0-9_-]*\s*(.*?)\s*```", value, re.S)
+    if fenced:
+        value = fenced.group(1)
+    token = value.strip(" \t\r\n.,;:!?*_'\"-()`~").upper()
+    return token in {SILENT, 'NO_REPLY'} or bool(re.match(r'^`*\[\s*SILENT\s*\]`*(?:\s|$)', value, re.I))
+
+
 def _hash(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
@@ -1226,7 +1236,7 @@ class FrontGuard:
                 if not isinstance(receipt, dict) or receipt.get('error') or not (receipt.get('state') == 'reviewed' or receipt.get('ok') is True):
                     continue
                 origin = row.get('origin_ref')
-                if (oid not in communicated and text != SILENT and isinstance(origin, dict) and origin.get('platform') == state.platform
+                if (oid not in communicated and not silent_reply(text) and isinstance(origin, dict) and origin.get('platform') == state.platform
                         and origin.get('chat') == state.chat):
                     self._emit(f'/v1/hands/obligations/{oid}/communicate',
                         {'turn_ref': state.turn, 'silent': False,
@@ -1371,7 +1381,7 @@ class FrontGuard:
                         and str(args.get('action') or 'send') == 'send'
                         and state.platform and state.chat
                         and str(args.get('target') or '').strip() == state.platform + ':' + state.chat
-                        and words and words != SILENT and tool_call_id not in delivered):
+                        and words and not silent_reply(words) and tool_call_id not in delivered):
                     delivered.add(tool_call_id)
                     state.visible = True
             key = tool_call_id or threading.get_ident()
