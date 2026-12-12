@@ -144,3 +144,53 @@ further tasks and contributes no artifact text to general recall.
 
 Run `python -m pytest tests/test_project_execution.py tests/test_project_ideas.py`
 from the sidecar directory to exercise the worker, receipt and withdrawal paths.
+
+## Dependent deliverables and review
+
+Enable `COLONYMIND_PROJECT_SEQUENCE=1` alongside project execution to let a
+trusted planner request two dependent deliverables on a new project card.
+This is off by default. Newly issued eligible cards have up to seven days,
+capped by the next commitment deadline. Each worker inherits that same
+deadline. Enabling this option leaves earlier plans unchanged.
+
+A planner can still request a single deliverable or none. If a second
+deliverable would build on the first, the planner selects two distinct
+templates on one line. For example, an invoice review could produce a
+checklist followed by a test plan.
+
+```text
+result: Use the registration checks (S1) to test the totals (S2).
+next_private: checklist S1 -> test_plan S2
+```
+
+Both labels must occur in the result and match the sealed evidence.
+Malformed or longer chains start no work. A pair has exactly three tasks.
+
+1. Prepare the first deliverable and cite every source.
+2. Prepare the dependent deliverable, quoting the specific earlier content
+   used and citing every source again.
+3. Challenge the pair against the source excerpts. Quote a distinguishing
+   claim from each deliverable, explain the judgment and identify a next
+   step or decision for the owner.
+
+Each stage has a separate worker receipt. On scheduled ticks the mind can
+queue at most one new project task through the existing authority and
+budget checks. It reconstructs progress from stored tasks, including
+after a restart. It checks prior receipts, content digests, tool scope,
+feedback and sources again at each handoff. Earlier reports are untrusted
+data. They cannot select more tasks or authorize external actions.
+
+The review records `result_metadata.project_execution.judgment` separately
+from the report check. A `consistent` review attaches both deliverables,
+the rationale and the next step to the original owner's card. A
+`concern` review shows only the concern and the owner decision alongside
+the original plan. A failed or blocked step keeps the drafts off the card.
+A negative rating or a changed commitment invalidates the handoff. No
+automatic message, external edit or commitment closure follows a review.
+
+The checker validates exact quotations, dependencies and distinct task
+receipts. The reviewer may use the same underlying model and evidence as
+the workers. An accepted review can still contain an error.
+
+Run `python -m pytest tests/test_project_sequence.py` from the sidecar
+directory for synthetic end-to-end coverage.

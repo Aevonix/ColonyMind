@@ -58,9 +58,11 @@ def task_brief(payload, *, offer=False):
         lines.append(f"{optional}. Deliver: {optional_result}")
     evidence = [quote["quote"] for quote in payload.get("quotes", [])]
     if payload.get("project") and offer:
-        from . import project_execution
+        from . import project_execution, project_sequence
         evidence = project_execution.evidence(payload)
         lines.append(project_execution.PLAN_HINT)
+        if payload.get(project_sequence.MARKER) and project_sequence.enabled():
+            lines.append(project_sequence.HINT)
     elif payload.get("project"):
         deadlines = {s["key"]: s.get("due_at") for s in payload["sources"]}
         evidence = [{"excerpt": q["quote"], "deadline": deadlines[q["sourceId"]]} for q in payload["quotes"]]

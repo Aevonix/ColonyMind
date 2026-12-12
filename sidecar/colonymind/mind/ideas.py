@@ -17,7 +17,7 @@ import re
 from typing import Any
 
 from colonymind.mind.rank import Candidate, rank
-from . import project_execution
+from . import project_execution, project_sequence
 from .ideas_copy import PROMPT, RETRY_PROMPT, fallback_copy, named, validate_copy
 from .ideas_presentation import BUILD_STATUS, KINDS, presentation
 
@@ -572,7 +572,10 @@ class Ideas:
             key = digest([self.owner, project, sorted(s["action_id"] for s in chosen)])
         # A past commitment deadline leaves an open obligation actionable.
         # Connector-backed offers retain their existing deadline cutoff.
-        expires = min([now + timedelta(hours=24)] + [d for s in chosen if (d := instant(s.get("due_at")))
+        sequence = (project and project_execution.enabled() and project_sequence.enabled()
+                    and getattr(self.mind, "level", None) == "trusted")
+        lifetime = timedelta(days=7 if sequence else 1)
+        expires = min([now + lifetime] + [d for s in chosen if (d := instant(s.get("due_at")))
                       and (not commitment_only or d > now)])
         if expires <= now:
             raise ValueError("deadline_passed")
@@ -580,6 +583,7 @@ class Ideas:
                     quotes=[{"sourceId": fact["sourceId"], "quote": fact["quote"]} for fact in facts],
                     sources=[{k: v for k, v in s.items() if k not in {"text", "value"}} for s in chosen],
                     action_key=key, expires=expires.isoformat(), generated_at=now.isoformat(),
+                    **({project_sequence.MARKER: 1} if sequence else {}),
                     **({"project": project} if project else {}))
 
     def publish(self, offers, sources, now, *, copy_failures=None):
@@ -611,6 +615,8 @@ class Ideas:
                 coverage.update(covered_actions=actions, project_key=payload["project"])
                 if project_execution.enabled() and getattr(self.mind, "level", None) == "trusted":
                     coverage[project_execution.TYPE] = project_execution.VERSION
+                    if payload.get(project_sequence.MARKER):
+                        coverage[project_sequence.MARKER] = 1
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]
             for row in previous:
                 if row.status == "proposed" and not self.valid(row, now=now):
