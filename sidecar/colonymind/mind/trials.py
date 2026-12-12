@@ -67,6 +67,11 @@ class Trials:
             data = self._read()
             run = data.get("active") or {}
             planned = run or score.campaign("", self.mind.clock(), methods=planning_methods.enabled())
+            if not run and data.get("history") and not data.get("interruption") and planning_methods.enabled():
+                keys = self.methods._read()
+                incumbent = keys.get("keys", []) if keys.get("phase") in {"active", "canary"} else []
+                planned = score.campaign("", self.mind.clock(), methods=True, incumbent=incumbent)
+                score.confirm(planned, data["history"][-1])
             return {"calls": run.get("calls", 0), "expected": score.calls(planned), "next": data.get("next"),
                     "planning_method": self.methods.status(),
                     "last": (data.get("history") or [None])[-1], "interruption": data.get("interruption")}
@@ -121,8 +126,6 @@ class Trials:
             winner = "challenger" if report["decision"] == "advance_in_trials" else "reference"
             if run["version"] != strategy.VERSION:
                 data["reference"] = run[winner]
-            else:
-                report["selection"] = run["selected"]
             data["misses"] = {"by_skill": report[winner]["misses"], "audience": report[winner]["audience"],
                               "last_experiment": report["decision"]}
             if run["version"] == strategy.VERSION:
@@ -159,6 +162,8 @@ class Trials:
                     feedback["field"] = self.methods.feedback()
                 run = score.campaign(secrets.token_hex(16), now, data.get("reference", ""), feedback,
                                      methods=planning_methods.enabled(), incumbent=self.methods.incumbent())
+                if data.get("history") and not data.get("interruption"):
+                    score.confirm(run, data["history"][-1])
                 data["active"] = run
             if run["tokens"] + RESERVE > score.BUDGET or run["calls"] >= score.calls(run):
                 self._end(data, now, "budget")

@@ -43,7 +43,22 @@ def supported(run):
 
 
 def calls(run):
-    return 1 + len(ARMS) * len(ROUNDS) * len(families(run))
+    return (0 if run.get("recheck") else 1) + len(ARMS) * len(ROUNDS) * len(families(run))
+
+
+def confirm(run, previous):
+    """Spend the next comparison on the identical strategy, with fresh cases and no proposer."""
+    if (run["version"] != strategy.VERSION or not previous or previous.get("decision") != "confirm_in_trials"
+            or previous.get("version") != strategy.VERSION or previous.get("palette") != strategy.PALETTE
+            or previous["reference"]["method"] != cases.digest(run["reference"])
+            or previous["seed"] == run["seed"] or not previous.get("model")):
+        return False
+    keys = previous["selection"]
+    if previous["challenger"]["method"] != cases.digest(strategy.render(keys)):
+        return False
+    strategy.select(run, json.dumps(keys))
+    run.update(recheck=previous["seed"], model=previous["model"])
+    return True
 
 
 def proposal(run):
@@ -97,7 +112,7 @@ def record(run, answer, *, tokens, elapsed_ms):
 def grade(run):
     """Compare paired rows, never pooled rates across different tasks or software versions."""
     expected = calls(run)
-    if (len(run["rows"]) != expected - 1 or run["calls"] != expected or run["tokens"] > BUDGET):
+    if (len(run["rows"]) != len(ARMS) * len(ROUNDS) * len(families(run)) or run["calls"] != expected or run["tokens"] > BUDGET):
         raise ValueError("incomplete or over budget")
     critical_cases = cases.CRITICAL
     if run["version"] == strategy.VERSION:
@@ -135,4 +150,12 @@ def grade(run):
     # Only the separate method controller can authorize a bounded live trial.
     summary["decision"] = ("critical_miss" if critical else "regression" if losses else
                            "advance_in_trials" if all(gains) else "no_repeated_gain")
+    if run["version"] == strategy.VERSION:
+        summary.update(selection=run["selected"], palette=run["palette"])
+        if run.get("recheck"):
+            if run["recheck"] == run["seed"]:
+                raise ValueError("confirmation reused the original seed")
+            summary["recheck"] = run["recheck"]
+        elif summary["decision"] == "advance_in_trials":
+            summary["decision"] = "confirm_in_trials"
     return summary

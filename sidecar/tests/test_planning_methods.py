@@ -32,7 +32,7 @@ def test_pairing_tool_choice_and_method_binding():
     run = synthetic(now, incumbent=["scope"])
     assert run["reference"] == strategy.render(["scope"])
     assert len(run["rows"]) == 28
-    assert score.grade(run)["decision"] == "advance_in_trials"
+    assert score.grade(run)["decision"] == "confirm_in_trials"
     assert score.grade(synthetic(now, miss="tools"))["decision"] == "critical_miss"
     assert score.grade(synthetic(now, miss="revision"))["decision"] == "regression"
     run["selected"] = ["tools"]
@@ -83,7 +83,12 @@ class Planner(DeliberationRouter):
             if self.malformed:
                 response.content = "{}"
             return response
-        if not self.run:
+        if getattr(self, "confirmation", None):
+            run = self.confirmation._read()["active"]
+            _, arm, case = score.slot(run, len(run["rows"]))
+            assert messages == score.request(run)
+            text = "{}" if arm == "reference" and case.family == "schedule" else json.dumps(case.expected)
+        elif not self.run:
             text = json.dumps(KEYS)
         else:
             _, arm, case = score.slot(self.run, self.run["calls"] - 1)
@@ -105,7 +110,13 @@ def pilot(fx, monkeypatch):
 
 def authorize(fx, miss=None):
     run = synthetic(fx.now, miss=miss)
-    fx.mind.trials._end({"active": run}, fx.now)
+    state = {"active": run}
+    fx.mind.trials._end(state, fx.now)
+    if not miss:
+        repeat = synthetic(fx.now, seed="456")
+        repeat.update(recheck=run["seed"], calls=28)
+        state["active"] = repeat
+        fx.mind.trials._end(state, fx.now)
     return fx.mind.trials.methods
 
 
@@ -129,9 +140,20 @@ async def test_campaign_then_real_corrections_undo_adoption(pilot):
     fx.router.run = ctl._read()["active"]
     for _ in range(28):
         await ctl._step()
+    assert ctl.status()["last"]["decision"] == "confirm_in_trials"
+    assert ctl.status()["expected"] == 28 and not ctl.methods.reserve()
+    assert len(fx.store.intentions(types=["capability_trial"])) == 29
+    original = ctl.status()["last"]["seed"]
+    fx.shift(hours=25)
+    fx.restart()
+    ctl = fx.mind.trials
+    fx.router.confirmation = ctl
+    for _ in range(28):
+        await ctl._step()
+    assert ctl.status()["last"]["recheck"] == original
     assert ctl.status()["last"]["decision"] == "advance_in_trials"
     assert ctl.status()["planning_method"]["phase"] == "canary"
-    assert len(fx.store.intentions(types=["capability_trial"])) == 29
+    assert len(fx.store.intentions(types=["capability_trial"])) == 57
     assert not fx.mind.dispatch()
     fx.restart()
     first = await submit(fx, "local history")
@@ -242,7 +264,7 @@ def test_retest_regression_restores_baseline_without_advancing_against_weak_incu
     ctl = authorize(pilot)
     assert ctl.incumbent() == KEYS
     run = synthetic(pilot.now, incumbent=KEYS, selected=["tools"], seed="abc", weak="evidence")
-    assert score.grade(run)["decision"] == "advance_in_trials"
+    assert score.grade(run)["decision"] == "confirm_in_trials"
     ctl.consider(run, score.grade(run))
     assert ctl.status()["reason"] == "retest_failed"
     assert not ctl.reserve()
@@ -250,6 +272,9 @@ def test_retest_regression_restores_baseline_without_advancing_against_weak_incu
     ctl.consider(replay, score.grade(replay))
     assert not ctl.reserve()
     fresh = synthetic(pilot.now, selected=["tools"], seed="999")
+    ctl.consider(fresh, score.grade(fresh))
+    assert not ctl.reserve()
+    fresh.update(calls=28, recheck="abc1")
     ctl.consider(fresh, score.grade(fresh))
     assert ctl.incumbent() == ["tools"]
 
@@ -262,3 +287,31 @@ def test_legacy_method_does_not_enter_production_and_palette_changes_retire(pilo
     monkeypatch.setattr(strategy, "PALETTE", "altered")
     assert not ctl.reserve()
     assert ctl.status()["reason"] == "method_changed"
+
+
+def test_fresh_confirmation_can_disqualify_a_winner(pilot):
+    original = synthetic(pilot.now)
+    ctl = pilot.mind.trials
+    data = {"active": original}
+    ctl._end(data, pilot.now)
+    saved = data["history"][-1]
+    assert not ctl.methods.reserve()
+    for run in (score.campaign("123", pilot.now, methods=True),
+                score.campaign("456", pilot.now, methods=True, incumbent=["scope"]),
+                score.campaign("456", pilot.now)):
+        assert not score.confirm(run, saved)
+    repeat = score.campaign("456", pilot.now, methods=True)
+    assert score.confirm(repeat, saved)
+    assert repeat["model"] == original["model"] and repeat["selected"] == original["selected"]
+    assert score.calls(repeat) == 28
+    for i in range(28):
+        _, arm, task = score.slot(repeat, i)
+        fail = (arm == "reference" and task.family == "schedule") or (
+            arm == "challenger" and task.family == "audience")
+        score.record(repeat, "{}" if fail else json.dumps(task.expected), tokens=10, elapsed_ms=1)
+        repeat["calls"] += 1
+    data["active"] = repeat
+    ctl._end(data, pilot.now)
+    assert data["history"][-1]["decision"] == "critical_miss"
+    assert not ctl.methods.reserve()
+    assert not score.confirm(score.campaign("789", pilot.now, methods=True), data["history"][-1])

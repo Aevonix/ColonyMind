@@ -165,7 +165,7 @@ class Methods:
         elif (current.get("phase") == "retired" and current["model"] == run["model"]
               and current["keys"] == run["selected"] and current["reason"] not in {"lease_complete", "lease_expired"}):
             return  # Repeating a method already rejected in the field is not a new experiment.
-        if report["decision"] != "advance_in_trials":
+        if report["decision"] != "advance_in_trials" or not run.get("recheck"):
             return
         now = self.mind.clock()
         self._write({"phase": "canary", "pilot": run["seed"], "palette": strategy.PALETTE,
