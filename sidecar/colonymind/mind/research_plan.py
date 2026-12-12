@@ -14,6 +14,13 @@ from .drives import task_body
 KIND = "research_sequence"
 MAX_BRIEF = 2400
 MAX_HANDOFF = 480
+SEQUENCE_GUIDANCE = (
+    'For multi-run research only, use exactly one short step per requested run (under 300 '
+    'characters each). The body covers only the first run. Each run must report a finding with '
+    'evidence. Set goal.tasks to the exact number of steps. Use {"kind":"steps_done","count":N} '
+    'for goal.success_check, replacing N with that same number. The per-run success_check is '
+    '{"kind":"result_field","field":"finding"}.'
+)
 
 
 def from_proposal(candidate, proposal, tasks, check):

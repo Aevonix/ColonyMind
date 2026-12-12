@@ -153,6 +153,8 @@ def build_prompt(concern: Concern, candidate: Candidate, *, open_goals: int, may
         lines.append(f"Open agent-owned goals: {open_goals}. You may propose a goal only if the concern "
                      "warrants work over several days with a checkable end. Work that needs more than one run "
                      f"is a goal of at most {max_tasks} steps, one run each: list them in steps.")
+        if candidate.type == "research" and candidate.drive == "curiosity" and max_tasks > 1:
+            lines.append(research_plan.SEQUENCE_GUIDANCE)
     else:
         lines.append("Do not propose a goal; the goal budget is full. If the work needs more than one run, "
                      "the body is its first run only.")

@@ -40,6 +40,7 @@ async def test_steps_resume_after_restart_with_source_and_no_replanning(fx, monk
     monkeypatch.setenv("COLONYMIND_RESEARCH_ROLE", "planning")
     goal, first = await adopt(fx)
     assert fx.router.calls[0]["function_role"] == "planning"
+    assert research_plan.SEQUENCE_GUIDANCE in fx.router.prompts[0]
     assert finish(fx, first).verified == "check"
     fx.restart()
     fx.shift(minutes=5)
