@@ -3099,8 +3099,19 @@ async def _assembled_lanes(
     sections = [memory if section is memory_slot else section for section in sections
                 if section is not memory_slot or memory is not None]
     if group is not None:
-        # The clock, the one line that says recall was narrowed, then what was read from the group's own history.
-        return sorted([ContextSection(**group_chats.NOTICE),
+        # Shared procedures are selected separately from room-scoped memory.
+        # Never forward the source lesson, its label or its provenance.
+        shared = []
+        if group and not metadata.get("kanban_task") and not metadata.get("run"):
+            from colonymind.mind import transfer
+            try:
+                advice = await producers.read(transfer.section, _mind(), group, query_text, default="")
+                if advice:
+                    shared.append(ContextSection(id="colonymind-procedures", title="Shared guidance",
+                                                 body=advice, priority=76))
+            except Exception:
+                logger.debug("shared procedures unavailable", exc_info=True)
+        return sorted([ContextSection(**group_chats.NOTICE), *shared,
                        *(section for section in sections if section.id in group_chats.KEPT)],
                       key=lambda section: -(section.priority or 0))
     if status_slot is not None:
