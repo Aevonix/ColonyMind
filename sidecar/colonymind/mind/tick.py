@@ -41,7 +41,7 @@ from colonymind.instinct import deliberate as typed_decisions
 
 from . import (ask_origin, audit, drives as drive_functions, gate as gate_functions, outreach as outreach_functions,
                reactions)
-from . import agenda, goal_continuity, research_plan, research_review
+from . import agenda, goal_continuity, research_plan, research_review, trials
 from .affect import SECTION_CHARS, Affect
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
@@ -344,6 +344,7 @@ class Mind:
         self.mind_state = self.concerns.state
         from .ideas import Ideas
         self.ideas = Ideas(self)
+        self.trials = trials.Trials(self)
         self.store._ideas = self.ideas
         self.allows = Allows(self.mind_state, clock=self.clock)
         self.allow_settings = allow_rules.Settings.from_config(mind.get("asks"))
@@ -489,6 +490,7 @@ class Mind:
         night = self._consolidation_task
         if night is not None and not night.done():
             night.cancel()          # what it wrote stays; the next due tick after ``mind on`` runs it again
+        self.trials.cancel()
         self.lessons.cancel_fill()  # a lesson vector fill in flight too; the next night fills the rest
         cancelled = self.outbox.cancel_unsent("mind off", owed=self.authority.OWED_OWNER_TYPES)
         row, created = self.store.create_intention(
@@ -648,6 +650,7 @@ class Mind:
                 task.cancel()
         self._task = None
         await self.ideas.close()
+        await self.trials.close()
         night = self._consolidation_task
         if night is not None and not night.done():
             night.cancel()
@@ -739,6 +742,7 @@ class Mind:
             asks = self.store.intentions(status=["asked"], limit=200)
             summary["ask_messages"] = await self._deliver_asks(asks, now)
             summary["full_asks_resent"] = self.outbox.refresh_full_views(asks)
+            self.trials.schedule(now, summary)
             return summary
 
     def _chat_last(self) -> tuple[Optional[datetime], Optional[datetime]]:
@@ -929,6 +933,8 @@ class Mind:
             reason = "people faculty off: contact check-ins are the people faculty's"
         if reason is None and row.type == WISH_TYPE and not self.faculties["wishes"]:
             reason = "the wishes faculty is off"
+        if reason is None and row.type == "project_execution" and not self.ideas.project_current(row):
+            reason = "the project plan, scope or sources changed"
         if reason is None and row.parent_goal_id:
             goal = self.store.get(row.parent_goal_id)
             if goal is None or goal.status != "approved":
@@ -4019,12 +4025,12 @@ class Mind:
             context = row.context if isinstance(row.context, dict) else {}
             # The worker reads the strategy-switch note as it stands at dispatch (PL/body.py sends the body verbatim).
             body = context.get("body") or row.description
-            if isinstance(context.get("idea"), dict):
+            if isinstance(context.get("idea"), dict) or row.type == "project_execution":
                 # An idea the mind started is written from its sealed payload, and only while its sources are current.
                 body = self.ideas.brief(row)
                 if body is None:
                     continue
-            if not research_plan.replica(context):
+            if row.type != "project_execution" and not research_plan.replica(context):
                 note = self.feelings.note_for(str(context.get("topic") or context.get("concern") or row.description))
                 if note and note not in body:
                     body = body + "\n\n" + note
@@ -6636,6 +6642,7 @@ class Mind:
             "deliberation": {"available": self.deliberation.available, "calls_this_tick": self.deliberation.calls_this_tick,
                              "calls_total": self.deliberation.calls_total, "tokens_total": self.deliberation.tokens_total,
                              "last_error": self.deliberation.last_error},
+            **({"capability_trials": self.trials.status()} if trials.enabled() else {}),
             "ideas": {"last_refresh": self.ideas.meta().get("last_refresh")},
             "composition": {"available": self.composer.available, "calls_total": self.composer.calls_total,
                             "tokens_total": self.composer.tokens_total, "last_error": self.composer.last_error},
