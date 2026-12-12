@@ -31,7 +31,7 @@ def enabled():
     return env_choice("COLONYMIND_IDEA_DISCOVERY", ("incremental", "classic"), "classic") == "incremental"
 
 
-def eligibility(row, owner, now):
+def eligibility(row, owner, now, *, lookahead=LOOKAHEAD, max_age=MAX_AGE):
     """Return a reason or None. The duty drive owns delivery and past deadlines."""
     if (not owner or row.get("person_id") != owner or not row.get("id")
             or row.get("status") != "pending" or not str(row.get("description") or "").strip()):
@@ -44,13 +44,13 @@ def eligibility(row, owner, now):
         return "other_work"
     due = parse_utc(row.get("due_at"))
     if due is not None:
-        if due <= now or due > now + LOOKAHEAD:
+        if due <= now or due > now + lookahead:
             return "outside_window"
     else:
         if row.get("due_at") or "reschedule" in meta:
             return "held"
         made = parse_utc(row.get("made_at"))
-        if made is None or not timedelta(minutes=1) <= now - made <= MAX_AGE:
+        if made is None or not timedelta(minutes=1) <= now - made <= max_age:
             return "outside_window"
     if len(dumps(row).encode()) > MAX_BYTES:
         return "oversize"
@@ -71,6 +71,12 @@ def action_keys(owner, row):
 class Batch:
     rows: tuple[dict, ...]
     counts: dict[str, int]
+    project: str | None = None
+
+    def revisions(self):
+        stamps = [revision(row) for row in self.rows]
+        # A joint review never consumes a later individual deadline.
+        return [digest([self.project, sorted(stamps)])] if self.project else stamps
 
 
 def select(rows, *, owner, now, meta, covered, actions):
@@ -111,8 +117,7 @@ def record(meta, batch, now, *, success):
     state = meta.setdefault("discovery", {})
     failed = state.setdefault("failed", {})
     seen = list(state.get("seen", ()))
-    for row in batch.rows:
-        stamp = revision(row)
+    for stamp in batch.revisions():
         if success or stamp in failed:
             # One delayed retry per revision. A single poison input cannot consume
             # the entire daily inference allowance.
@@ -125,7 +130,7 @@ def record(meta, batch, now, *, success):
     state["next_at"] = (now + INTERVAL).isoformat()
 
 
-async def discover(ideas, now, meta):
+async def discover(ideas, now, meta, *, busy_projects=()):
     """Inspect one bounded window, and leave the existing synthesis queue in control."""
     state = meta.get("discovery") or {}
     next_at = parse_utc(state.get("next_at"))
@@ -151,11 +156,19 @@ async def discover(ideas, now, meta):
             meta["discovery"] = {"seen": [revision(r) for r in rows[:16]
                                            if eligibility(r, ideas.owner, now) is None]}
             ideas.save_meta(meta)
+    from . import project_ideas
+    groups = project_ideas.groups(rows, ideas.owner, now)
+    for project in busy_projects:
+        groups.pop(project, None)
     # The common idle tick performs no extra initiative reads.
     seen = set((meta.get("discovery") or {}).get("seen", ()))
-    if not any(eligibility(row, ideas.owner, now) is None and revision(row) not in seen for row in rows):
+    if not groups and not any(eligibility(row, ideas.owner, now) is None and revision(row) not in seen
+                              for row in rows):
         return None
     covered = ideas.store.covered_commitments({r["id"] for r in rows})
     actions = ideas.store.issued_idea_actions(ideas.owner)
     batch = select(rows, owner=ideas.owner, now=now, meta=meta, covered=covered, actions=actions)
+    if groups:
+        batch = project_ideas.choose(groups, owner=ideas.owner, now=now, meta=meta, covered=covered,
+                                      actions=actions, ordinary=batch)
     return batch if batch.rows else None

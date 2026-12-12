@@ -57,6 +57,13 @@ FAMILIES = {
 }
 
 
+def template(family, project=None):
+    if project:
+        from .project_ideas import TEMPLATE
+        return TEMPLATE
+    return FAMILIES[family]
+
+
 def dumps(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
@@ -295,7 +302,8 @@ class Ideas:
                                 "tool": "commitment", "provider_id": item["id"], "action_id": item["id"],
                                 "account": "owner", "text": dumps(item), "value": item,
                                 "read_at": now.isoformat(), "due_at": item.get("due_at"),
-                                **({"discovered": True} if batch is not None else {})})
+                                **({"discovered": True} if batch is not None else {}),
+                                **({"project": batch.project} if batch is not None and batch.project else {})})
         return sources[:64]
 
     def thread_version(self, source):
@@ -322,7 +330,12 @@ class Ideas:
                 return False
             if source.get("discovered") and fresh:
                 from .idea_discovery import eligibility
-                return eligibility(row, self.owner, now) is None and not self.store.covered_commitments({row["id"]})
+                if self.store.covered_commitments({row["id"]}):
+                    return False
+                if source.get("project"):
+                    from . import project_ideas
+                    return project_ideas.current(source["project"], row, self.owner, now)
+                return eligibility(row, self.owner, now) is None
             return True
         read = instant(source.get("read_at"))
         if read is None or (fresh and not timedelta(0) <= now - read < timedelta(hours=24)):
@@ -417,7 +430,8 @@ class Ideas:
             if row.decision_reason != reason:
                 self.store.update(row.id, decision_reason=reason)
             return None
-        self.store.update(row.id, description=FAMILIES[payload["family"]][0], success_check=RESULT_CHECK)
+        step = template(payload["family"], payload.get("project"))[0]
+        self.store.update(row.id, description=step, success_check=RESULT_CHECK)
         updated = self.mind._apply_decision(self.store.get(row.id), verdict, now, reconsidered=False)
         return self.store.update(updated.id, expires_at=row.expires_at) if updated is not None else None
 
@@ -449,6 +463,8 @@ class Ideas:
         if not isinstance(ids, list) or not 1 <= len(ids) <= 6 or len(set(ids)) != len(ids) or not set(ids) <= by_id.keys():
             raise ValueError("unsupported_sources")
         chosen = [by_id[i] for i in ids]
+        from . import project_ideas
+        project = project_ideas.check_offer(offer, sources, chosen)
         commitment_only = all(s["tool"] == "commitment" for s in chosen)
         relevant = [s for s in sources if s in chosen or any(
             s["tool"] == c["tool"] == "gmail_get" and s["account"] == c["account"]
@@ -493,7 +509,7 @@ class Ideas:
         if not all(self.source_current(s, now) for s in chosen):
             raise ValueError("stale_sources")
         family = offer["family"]
-        step, summary, result, optional, optional_summary, optional_result = FAMILIES[family]
+        step, summary, result, optional, optional_summary, optional_result = template(family, project)
         content = None
         reason = "copy_missing"
         if "content" in offer:
@@ -540,6 +556,8 @@ class Ideas:
         # proposes two different work families for the very same evidence.
         key = (_discovery_key(self.owner, primary[0]["action_id"]) if all(s.get("discovered") for s in chosen)
                else digest([self.owner, family, sorted(identities)]))
+        if project:
+            key = digest([self.owner, project, sorted(s["action_id"] for s in chosen)])
         # A past commitment deadline leaves an open obligation actionable.
         # Connector-backed offers retain their existing deadline cutoff.
         expires = min([now + timedelta(hours=24)] + [d for s in chosen if (d := instant(s.get("due_at")))
@@ -549,7 +567,8 @@ class Ideas:
         return dict(family=family, content=content, items=items,
                     quotes=[{"sourceId": fact["sourceId"], "quote": fact["quote"]} for fact in facts],
                     sources=[{k: v for k, v in s.items() if k not in {"text", "value"}} for s in chosen],
-                    action_key=key, expires=expires.isoformat(), generated_at=now.isoformat())
+                    action_key=key, expires=expires.isoformat(), generated_at=now.isoformat(),
+                    **({"project": project} if project else {}))
 
     def publish(self, offers, sources, now, *, copy_failures=None):
         candidates = []
@@ -572,6 +591,12 @@ class Ideas:
         published = []
         for candidate, score in rank(candidates, feedback=getattr(self.mind, "feedback", None)):
             payload = candidate.extra
+            coverage = {}
+            if payload.get("project"):
+                actions = [_discovery_key(self.owner, s["action_id"]) for s in payload["sources"]]
+                if self.store.issued_idea_actions(self.owner).intersection(actions):
+                    continue
+                coverage.update(covered_actions=actions, project_key=payload["project"])
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]
             for row in previous:
                 if row.status == "proposed" and not self.valid(row, now=now):
@@ -596,7 +621,7 @@ class Ideas:
                 status="proposed", dedup_key=key, recipient=self.owner, priority=score, created_at=now,
                 expires_at=instant(payload["expires"]), context={"idea": {"generator": MARKER, "owner": self.owner,
                     "action_key": payload["action_key"], "copy": COPY_VERSION,
-                    "revision": digest(payload), "private": private}})
+                    "revision": digest(payload), "private": private, **coverage}})
             if outcome == "created":
                 published.append(row.id)
         logger.info("Ideas copy counts: supplied=%d rejected=%d fallback=%d",
@@ -671,10 +696,16 @@ class Ideas:
                 offers, error = [], None
                 chunks = self.chunks(sources)
                 per_call = "up to three" if len(chunks) > 1 else "up to six"
+                prompt = named(PROMPT.replace("up to six", per_call))
+                if batch is not None and batch.project:
+                    from .project_ideas import GUIDANCE
+                    prompt = prompt.replace("up to six useful unresolved personal work offers",
+                                            "at most one project plan").replace(
+                        "packet|renewal|document|calendar", "packet") + GUIDANCE
                 for chunk in chunks:
                     try:
                         response = await complete(
-                            messages=[{"role": "system", "content": named(PROMPT.replace("up to six", per_call))},
+                            messages=[{"role": "system", "content": prompt},
                                       {"role": "user", "content": dumps([{k: s[k] for k in ("key", "tool", "account", "value")}
                                                                          for s in chunk])}],
                             context={"task": "mind_deliberate", "max_output_tokens": 4000,
@@ -778,7 +809,11 @@ class Ideas:
                 pass
             self.job = None
         retired = False
+        busy_projects = set()
         for row in self.rows():
+            project = row.context["idea"].get("project_key")
+            if project and row.status in {"proposed", "approved", "dispatched", "acknowledged"}:
+                busy_projects.add(project)
             if row.status == "proposed":
                 if row.context["idea"].get("copy") != COPY_VERSION:
                     self.store.transition(row.id, "expired", action="idea_copy_retired", at=now)
@@ -829,7 +864,7 @@ class Ideas:
         if pending is not None and now - pending >= timedelta(seconds=60):
             self.job = asyncio.create_task(self.refresh(now, meta.get("generation", 0)), name="mind-ideas-refresh")
         elif incremental and commitments is not None and pending is None and self.mind.router is not None:
-            batch = await idea_discovery.discover(self, now, meta)
+            batch = await idea_discovery.discover(self, now, meta, busy_projects=busy_projects)
             if batch is not None:
                 self.job = asyncio.create_task(self.refresh(now, meta.get("generation", 0), batch=batch),
                                                name="mind-ideas-discovery")
