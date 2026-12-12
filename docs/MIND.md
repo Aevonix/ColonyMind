@@ -329,8 +329,9 @@ The design is in
    `success_check` the mind evaluates over its own state (`steps_done`,
    `result_field`, `commitment_resolved`), a task budget and a horizon. At
    most `budgets.open_goals` are open; a third proposal becomes one task, and so
-   does a recurring topic's work then. One goal per topic, whatever became of an
-   earlier one: a topic that had a goal stays a task.
+   does a recurring topic's work then. By default a topic with an earlier goal stays a task.
+   [Goal continuity](GOAL-CONTINUITY.md) can revisit a cited gap or inconclusive
+   independent check in a separately authorized review.
    A bounded curiosity outline with unique short steps and a matching
    `steps_done` count is persisted as a sequence. Each step gets its own
    authority decision. A verified, nonempty `finding` is required to advance.

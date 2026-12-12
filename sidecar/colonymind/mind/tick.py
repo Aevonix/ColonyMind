@@ -41,7 +41,7 @@ from colonymind.instinct import deliberate as typed_decisions
 
 from . import (ask_origin, audit, drives as drive_functions, gate as gate_functions, outreach as outreach_functions,
                reactions)
-from . import agenda, research_plan, research_review
+from . import agenda, goal_continuity, research_plan, research_review
 from .affect import SECTION_CHARS, Affect
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
@@ -933,6 +933,8 @@ class Mind:
             goal = self.store.get(row.parent_goal_id)
             if goal is None or goal.status != "approved":
                 reason = f"goal {row.parent_goal_id} is {goal.status if goal is not None else 'gone'}"
+            elif not goal_continuity.current(self.store, self.mind_state, goal, self.clock()):
+                reason = "previous research or owner interest changed"
             elif not self.goals.step_current(goal, row, self.clock()):
                 reason = "research plan expired or its prerequisites changed"
         return reason
@@ -1583,8 +1585,8 @@ class Mind:
         if not research_plan.sequential(plan):
             return None
         steps = self.goals.steps(goal)
-        if research_plan.satisfied(plan, steps):
-            final = steps[-1]
+        final = research_plan.conclusion(plan, steps)
+        if final and goal_continuity.current(self.store, self.mind_state, goal, self.clock()):
             report = research_review.accepted(final)
             if report and report.evidence and str(final.result or "").strip():
                 return final
@@ -2523,8 +2525,16 @@ class Mind:
         outcome still comes back. Steps are raised only for approved goals: a
         goal still asked or deferred owns no work yet.
         """
-        closed = []
-        for item in self.goals.due(now, evaluate=self._evaluate_goal_check):
+        closed, current = [], []
+        for goal in self.goals.open():
+            if goal_continuity.current(self.store, self.mind_state, goal, now):
+                current.append(goal)
+            else:
+                reason = "earlier goal, review horizon or owner interest changed"
+                self.outcomes.record(goal.id, status="cancelled", summary=reason, by="mind", implicit_verdict=False)
+                closed.append({"id": goal.id, "outcome": "cancelled", "why": reason,
+                               "steps_retired": self._retire_steps(goal, reason, now)})
+        for item in self.goals.due(now, evaluate=self._evaluate_goal_check, goals=current):
             goal, outcome, why = item["goal"], item["outcome"], item["why"]
             if outcome == "done":
                 self.outcomes.record(goal.id, status="done", outcome="done", summary=f"goal satisfied: {why}",
@@ -2642,6 +2652,9 @@ class Mind:
         ranked = eligible([candidate for _, candidate in pairs], threshold=self.act_threshold, drives=weights,
                           base=self.drive_weights, feedback=learned.feedback(self.feedback), affect=view, learned=learned)
         below = len(pairs) - len(ranked)
+        if goal_continuity.enabled():
+            ranked = [(work, score) for candidate, score in ranked
+                      if (work := goal_continuity.prepare(candidate, self.goals, self.mind_state, now)) is not None]
         ranked, waiting = agenda.ready(ranked, limit=BROADCAST, owed=owed, deliberation=self.deliberation)
         ranking = learned.ranking(ranked)
         acted = []
@@ -2664,19 +2677,24 @@ class Mind:
             failing = self.feelings.failing(candidate.topic or concern.summary)
             pitfalls = list(failing.pitfalls) if failing else []
             lesson_lines = []
-            if candidate.kind == "task":
+            if candidate.kind == "task" and not research_plan.replica(candidate.extra):
                 lesson_lines, candidate.lesson_ids = await self._lessons_for(candidate)
                 candidate.lessons_checked = True
+            tried = view.tried if view is not None else ()
+            if research_plan.replica(candidate.extra):
+                failing, steps_done, pitfalls, tried = None, [], [], ()
             shaped = await self.deliberation.form(concern, candidate, open_goals=len(self.goals.open()),
                                                   may_adopt_goal=may_adopt, steps_done=steps_done,
                                                   lessons=[*lesson_lines, *[p for p in pitfalls if p not in lesson_lines]][:2],
-                                                  failing=failing, tried=view.tried if view is not None else (),
+                                                  failing=failing, tried=tried,
                                                   recurring=recurring)
             if shaped.open_ended and not shaped.text:
                 continue  # the tick's one call is spent; the concern waits for the next tick
             if shaped.kind == "goal":
                 goal_candidate = self.goals.candidate(shaped)
                 if goal_candidate is None:
+                    if (shaped.goal or {}).get(goal_continuity.FIELD):
+                        continue  # Wait for a slot. Never downgrade a review to an unchecked task.
                     shaped.kind, shaped.goal = "task", None  # the budget is full or the topic has its goal: one task
                 else:
                     shaped = goal_candidate
@@ -2879,7 +2897,7 @@ class Mind:
             # The deliberated plan before any guidance is appended (affect's note, a recorded view): the
             # identical-plan refusal hashes this, so guidance never makes a repeat look new (map X13).
             context["plan_body"] = candidate.text
-            if candidate.kind == "task" and self.opinions is not None:
+            if candidate.kind == "task" and self.opinions is not None and not research_plan.replica(context):
                 lines, ids = self.opinions.task_lines(candidate)
                 if lines:
                     context["body"] = f"{context['body']}\n\n{lines}".strip()
@@ -2887,7 +2905,7 @@ class Mind:
             if candidate.kind == "task":
                 # How the lessons matched is kept below beside the uses it describes, never on its own (a reflector).
                 context.pop("lesson_match", None)
-                lesson_lines, lesson_ids = await self._task_lessons(candidate)
+                lesson_lines, lesson_ids = ([], []) if research_plan.replica(context) else await self._task_lessons(candidate)
                 if lesson_ids:
                     from .lessons import TASK_HEADING
                     context["body"] = (f"{context['body']}\n\n{TASK_HEADING}\n"
@@ -4000,18 +4018,19 @@ class Mind:
                 continue
             context = row.context if isinstance(row.context, dict) else {}
             # The worker reads the strategy-switch note as it stands at dispatch (PL/body.py sends the body verbatim).
-            note = self.feelings.note_for(str(context.get("topic") or context.get("concern") or row.description))
             body = context.get("body") or row.description
             if isinstance(context.get("idea"), dict):
                 # An idea the mind started is written from its sealed payload, and only while its sources are current.
                 body = self.ideas.brief(row)
                 if body is None:
                     continue
-            if note and note not in body:
-                body = body + "\n\n" + note
-            for note in self.learned.at(now).notes(row):
-                if note not in body:
+            if not research_plan.replica(context):
+                note = self.feelings.note_for(str(context.get("topic") or context.get("concern") or row.description))
+                if note and note not in body:
                     body = body + "\n\n" + note
+                for note in self.learned.at(now).notes(row):
+                    if note not in body:
+                        body = body + "\n\n" + note
             runtime, retries = self.policy.budgets.for_task(row.type)
             payloads.append({
                 "id": row.id, "kind": row.kind, "type": row.type, "drive": row.drive,

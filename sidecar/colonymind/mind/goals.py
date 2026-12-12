@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from colonymind.initiatives.models import MIND_ACTIVE_STATUSES, StoredInitiative
 
-from . import research_plan, research_review
+from . import goal_continuity, research_plan, research_review
 from .drives import slug
 from .rank import Candidate
 from colonymind.util.temporal import now_utc
@@ -154,7 +154,10 @@ class Goals:
 
     @staticmethod
     def key_for(candidate: Candidate) -> str:
-        """The goal key of a concern's topic: one goal per topic, whatever became of an earlier one."""
+        """One original goal per topic and at most one review per unresolved predecessor."""
+        marker = (candidate.goal or {}).get(goal_continuity.FIELD)
+        if marker:
+            return goal_continuity.key(marker)
         return f"goal:{slug(candidate.topic or candidate.concern or candidate.title)}"
 
     def taken(self, candidate: Candidate) -> bool:
@@ -189,6 +192,8 @@ class Goals:
             source_type=candidate.source_type, source_id=candidate.source_id, concern_kind="goal",
             goal={"description": str(proposal.get("description") or candidate.text)[:2000],
                   "horizon_days": horizon_days, "tasks": tasks, "topic": topic,
+                  **({goal_continuity.FIELD: proposal[goal_continuity.FIELD]}
+                     if goal_continuity.FIELD in proposal else {}),
                   **({"plan": proposal["plan"]} if research_plan.sequential(proposal.get("plan")) else {})},
             due_at=self.clock() + timedelta(days=horizon_days), cost_tokens=candidate.cost_tokens)
 
@@ -253,10 +258,11 @@ class Goals:
                         result=(latest.result_metadata or {}).get("result") if latest else None,
                         steps_done=len(steps_done))
 
-    def due(self, now: datetime, *, evaluate: Callable[..., Optional[bool]]) -> List[Dict[str, Any]]:
+    def due(self, now: datetime, *, evaluate: Callable[..., Optional[bool]],
+            goals: Optional[Iterable[StoredInitiative]] = None) -> List[Dict[str, Any]]:
         """Goals to close now: ``satisfied`` (check passed), ``expired`` (horizon or budget)."""
         closing: List[Dict[str, Any]] = []
-        for goal in self.open():
+        for goal in (self.open() if goals is None else goals):
             passed = self.check(goal, evaluate=evaluate)
             if passed is True:
                 closing.append({"goal": goal, "outcome": "done", "why": "the success check passed"})
@@ -281,8 +287,12 @@ class Goals:
         plan = plan_of(goal)
         # Recompute from the original rows to account for corrections since settlement.
         review = research_review.checkpoint(plan, steps) if research_plan.sequential(plan) else None
+        if review and "replication" in review and goal.verdict in research_review.NEGATIVE:
+            review.update(replication="invalidated", stopped="corrected goal")
         return {
             **({"research_review": review} if review else {}),
+            **({"progress": goal_continuity.progress(goal, steps, self.clock())}
+               if goal_continuity.enabled() or context.get(goal_continuity.FIELD) else {}),
             "id": goal.id, "title": goal.description, "drive": goal.drive, "status": goal.status,
             "topic": context.get("topic"), "description": context.get("description"),
             "steps_done": len(review["accepted"]) if review else sum(row.outcome == "done" for row in steps),
@@ -296,7 +306,14 @@ class Goals:
 def goal_lines(goals: Iterable[Dict[str, Any]], *, limit: int = 2) -> List[str]:
     lines = []
     for goal in list(goals)[:limit]:
-        lines.append(f"{goal['title']} ({goal['steps_done']}/{goal['tasks']} steps, until {str(goal['horizon'])[:10]})")
+        progress = goal.get("progress") or {}
+        state = ""
+        if progress:
+            state = f", round {progress['round']}, {progress['stage']}"
+            if progress["due_soon"]:
+                state += ", due soon"
+        lines.append(f"{goal['title']} ({goal['steps_done']}/{goal['tasks']} steps{state}, "
+                     f"until {str(goal['horizon'])[:10]})")
     return lines
 
 
