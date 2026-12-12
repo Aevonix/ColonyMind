@@ -213,8 +213,11 @@ class BranchStore:
 
     def _manifest(self, conn, row):
         from colonymind.memory import curated
+        # Include both scopes from the ledger CHECK in each parent lookup. This lets
+        # source_contact_scope seek one session even for a long-lived owner account.
         parent_forgotten = any(curated.is_forgotten(self.ledger, source[0], conn=conn)
             for source in conn.execute("SELECT turn_id FROM turn_sources WHERE session_id=? AND contact_id=? "
+                "AND scope IN ('person','session') "
                 "AND coalesce(json_extract(messages_json,'$[0].source_kind'),'') != ?",
                 (row['parent_session'], row['audience'], SOURCE_KIND)))
         spans = []
@@ -286,6 +289,7 @@ class BranchStore:
             if conn.execute('SELECT 1 FROM source_erasures WHERE turn_id GLOB ? LIMIT 1', (handle + ':*',)).fetchone():
                 self._refuse('erased_branch', [handle])
             parents = [row[0] for row in conn.execute('SELECT turn_id FROM turn_sources WHERE session_id=? AND contact_id=? '
+                       "AND scope IN ('person','session') "
                        "AND coalesce(json_extract(messages_json,'$[0].source_kind'),'') != ? ORDER BY ingested_at,turn_id",
                        (parent_session, requester, SOURCE_KIND))]
             conn.execute('INSERT OR IGNORE INTO wm_branches VALUES (?,?,?,?,?,1,NULL,0)',
@@ -346,6 +350,7 @@ class BranchStore:
         self.prune()
         with closing(self.ledger._connect()) as conn, conn:
             rows = conn.execute('SELECT * FROM turn_sources WHERE session_id=? AND contact_id=? '
+                       "AND scope IN ('person','session') "
                        "AND coalesce(json_extract(messages_json,'$[0].source_kind'),'') != ? ORDER BY ingested_at,turn_id",
                        (session_id, requester, SOURCE_KIND)).fetchall()
             if not rows:
