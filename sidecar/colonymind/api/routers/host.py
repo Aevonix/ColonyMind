@@ -2603,8 +2603,9 @@ async def _assemble_sections(
 
     The memory is recalled while the other lanes are assembled (none of them
     calls the reranker), and the recalled section takes its place in the
-    order. An assembly that is cancelled or fails cancels that recall and
-    waits for it to end before it propagates.
+    order. Work observation runs beside collection, and selection consumes
+    its result. On cancellation or failure, stop and join both tasks before
+    propagating.
     """
     from colonymind.memory import curated
     from types import SimpleNamespace
@@ -2637,6 +2638,18 @@ async def _read_assemble_sections(
             await asyncio.gather(*pending, return_exceptions=True)
 
 
+async def _observe_turn_work() -> dict | None:
+    """One owner-only read shared by selection and the work section. Empty still means available."""
+    try:
+        from colonymind.api.routers.executions import with_queue_work
+        return await with_queue_work({}, owner=True, limit=8)
+    except HTTPException:
+        pass
+    except Exception:
+        logger.debug("execution observation view unavailable", exc_info=True)
+    return None
+
+
 async def _assembled_lanes(
     body: ContextAssembleRequest,
     *,
@@ -2659,74 +2672,37 @@ async def _assembled_lanes(
     records: list = []
     query_text = body.incoming_message.content if body.incoming_message else ""
 
-    # Read authenticated work before recall selection. Native requests still
-    # refresh this observation at their existing model boundary.
-    current_work_available = False
-    _owner_turn = False
-    # --- Scoped work observations (not a commitment lock) ---
+    from colonymind.turns import group_chats
+    metadata = body.context.metadata or {}
+    group = group_chats.of_turn(metadata)
+    owner = False
     try:
         from colonymind.api.viewer import authorized_viewer
-        from colonymind.api.routers.executions import with_queue_work
-        from colonymind.turns.executions import has_work_records, request_work_context
-        person, owner = authorized_viewer(request, body.context.contact_id)
-        # Public/guest turns do not get cross-session activity. The owner view
-        # is sealed from existing exact person grants, never a body owner flag.
-        _owner_turn = bool(owner) and not read_only
-        if owner:
-            work = await with_queue_work({}, owner=True, limit=8)
-            current_work_available = True
-            if has_work_records(work):  # an all-idle or all-unavailable view is not worth a section
-                observed = request_work_context(work, session_id=body.context.session_id,
-                                                limit=8, max_chars=4000)
-                sections.append(ContextSection(id="colonymind-executions", title="Work observed at turn start", body=observed['text'], priority=73))
+        _, owner = authorized_viewer(request, body.context.contact_id)
     except HTTPException:
         pass
     except Exception:
         logger.debug("execution observation view unavailable", exc_info=True)
 
+    # Only the authenticated viewer grants access. A group never consumes private
+    # work observations even if its speaker has an owner grant.
+    _owner_turn = bool(owner) and group is None and not read_only
     recall_exit.begin(_owner_turn and _viewer_is_owner, bool(query_text), body.context.turn_id)
-
-    # --- Temporal Context: see _build_temporal_section ---
-    metadata = body.context.metadata or {}
-    # A turn in a group chat is given that chat's own history only (``turns.group_chats``), so it is nobody's own
-    # turn for the learners and is told of no work in progress. Its session is noted for the chat once its
-    # context is accepted (at once for a caller with no turn budget), off the event loop.
-    from colonymind.turns import group_chats
-    group = group_chats.of_turn(metadata)
-    if group is not None:
-        _owner_turn = current_work_available = False
-        if group and not read_only and turn_budget.current() is not None:
+    if group and not read_only:
+        if turn_budget.current() is not None:
             turn_budget.defer_write(asyncio.to_thread, group_chats.note, group, body.context.session_id)
-        elif group and not read_only:
+        else:
             await asyncio.to_thread(group_chats.note, group, body.context.session_id)
+
+    work_task = None
+    if owner and group is None:
+        work_task = asyncio.create_task(_observe_turn_work(), name="colonymind-work")
+        started.append(work_task)
+
     owner_private_turn = bool(_viewer_is_owner and metadata.get("owner_private_turn") is True
                               and str(metadata.get("chat_type") or "").strip().lower() in {"", "dm"}
                               and body.audience not in {"shared", "global"}
                               and not metadata.get("kanban_task") and not metadata.get("run"))
-    try:
-        cid = (
-            body.context.contact_id
-            if body.context and _exact_person_allowed else None
-        )
-        override_tz = getattr(body.context, "timezone", None) if body.context else None
-        sections.append(await _build_temporal_section(
-            cid,
-            override_tz,
-            include_global_heads_up=_legacy_global_allowed,
-            owner_private_turn=owner_private_turn,
-        ))
-    except Exception as exc:
-        logger.debug("context_assemble temporal section failed: %s", exc)
-
-    if _viewer_is_owner:
-        try:
-            continuity, _ = await _owner_continuity(
-                body.context.contact_id, body.context.channel_id, body.context.timezone,
-                owner_private_turn=owner_private_turn)
-            if continuity is not None:
-                sections.append(continuity)
-        except Exception:
-            logger.debug("context_assemble owner continuity unavailable", exc_info=True)
 
     # --- Memory: authorized candidates, one selection and one budget ---
     # This turn's semantic recall, for the status block: None without a recall, "unknown" until the
@@ -2794,6 +2770,9 @@ async def _assembled_lanes(
             from colonymind.memory.selection import hand_over, keep_offered
             # A turn's packet uses context.recall_items even after a verified cutoff. Its offered pool is kept to pack it
             # again within the host's allowance once every item kept whole beside it exists.
+            # Collection is independent. Only selection needs the successful
+            # work read to suppress obsolete answers about current activity.
+            current_work_available = work_task is not None and (await work_task) is not None
             with keep_offered() as offered:
                 packet = await select_memory(collected, query=query_text, selector=_memory_context_selector(),
                     timezone_name=resolve_communication_timezone(
@@ -2830,7 +2809,78 @@ async def _assembled_lanes(
     memory_task = asyncio.create_task(recalled_memory(), name="colonymind-recall") if query_text else None
     if memory_task is not None:
         started.append(memory_task)
+
+    # Time and continuity do not depend on work or recall. Preserve the
+    # original section order even if any one reader is slow.
+    try:
+        cid = (
+            body.context.contact_id
+            if body.context and _exact_person_allowed else None
+        )
+        override_tz = getattr(body.context, "timezone", None) if body.context else None
+        sections.append(await _build_temporal_section(
+            cid,
+            override_tz,
+            include_global_heads_up=_legacy_global_allowed,
+            owner_private_turn=owner_private_turn,
+        ))
+    except Exception as exc:
+        logger.debug("context_assemble temporal section failed: %s", exc)
+
+    if _viewer_is_owner and group is None:
+        try:
+            continuity, _ = await _owner_continuity(
+                body.context.contact_id, body.context.channel_id, body.context.timezone,
+                owner_private_turn=owner_private_turn)
+            if continuity is not None:
+                sections.append(continuity)
+        except Exception:
+            logger.debug("context_assemble owner continuity unavailable", exc_info=True)
+
+    if memory_task is not None:
         sections.append(memory_slot)
+
+    contact_id = body.context.contact_id if body.context else None
+
+    async def add_pages():
+        from colonymind.api.routers.mind import faculty_on
+        try:
+            from colonymind.pages import turn as page_turn
+            sections.extend(ContextSection(**row) for row in await producers.read(
+                page_turn.sections, contact_id, people=faculty_on("people"), group=group,
+                session_id=body.context.session_id, default=[]))
+        except Exception as exc:
+            logger.debug("context_assemble pages failed: %s", exc)
+
+    async def finish_recall():
+        # The other lanes are assembled: a rerank answer that arrives after recall's deadline is no longer free.
+        if turn_budget.current() is not None:
+            turn_budget.current().lanes_assembled()
+        memory = await memory_task if memory_task is not None else None
+        return [memory if section is memory_slot else section for section in sections
+                    if section is not memory_slot or memory is not None]
+
+    if group is not None:
+        # Only the clock, room-scoped recall, pages and shared procedures
+        # can reach a group. Skip the private reads before they consume
+        # the same bounded pool and response budget.
+        await add_pages()
+        sections = await finish_recall()
+        # Shared procedures are selected separately from room-scoped memory.
+        # Never forward the source lesson, its label or its provenance.
+        shared = []
+        if group and not metadata.get("kanban_task") and not metadata.get("run"):
+            from colonymind.mind import transfer
+            try:
+                advice = await producers.read(transfer.section, _mind(), group, query_text, default="")
+                if advice:
+                    shared.append(ContextSection(id="colonymind-procedures", title="Shared guidance",
+                                                 body=advice, priority=76))
+            except Exception:
+                logger.debug("shared procedures unavailable", exc_info=True)
+        return sorted([ContextSection(**group_chats.NOTICE), *shared,
+                       *(section for section in sections if section.id in group_chats.KEPT)],
+                      key=lambda section: -(section.priority or 0))
 
     # --- Pending Initiatives (v0.13.0) ---
     if _legacy_global_allowed and body.include_initiatives\
@@ -2857,7 +2907,6 @@ async def _assembled_lanes(
     # executor names as callable skills in ordinary turn context.
 
     # --- Pending Commitments ---
-    contact_id = body.context.contact_id if body.context else None
     if _commitment_store is not None:
         try:
             commitments = await producers.read(_commitment_store.list,
@@ -3022,14 +3071,7 @@ async def _assembled_lanes(
         except Exception as exc:
             logger.debug("context_assemble person digest failed: %s", exc)
 
-    # --- The agent's pages: on this turn's person, and on itself (colonymind.pages) ---
-    try:
-        from colonymind.pages import turn as page_turn
-        sections.extend(ContextSection(**row) for row in await producers.read(
-            page_turn.sections, contact_id, people=faculty_on("people"), group=group,
-            session_id=body.context.session_id, default=[]))
-    except Exception as exc:
-        logger.debug("context_assemble pages failed: %s", exc)
+    await add_pages()
 
     # --- Owner's stated preferences (explicit directives the owner gave me) ---
     if _exact_person_allowed and _preference_learner is not None\
@@ -3091,29 +3133,20 @@ async def _assembled_lanes(
         except Exception as exc:
             logger.debug("context_assemble comms landscape failed: %s", exc)
 
-    # The other lanes are assembled: a rerank answer that arrives after recall's deadline is no longer free.
-    from colonymind.memory import turn_budget
-    if turn_budget.current() is not None:
-        turn_budget.current().lanes_assembled()
-    memory = await memory_task if memory_task is not None else None
-    sections = [memory if section is memory_slot else section for section in sections
-                if section is not memory_slot or memory is not None]
-    if group is not None:
-        # Shared procedures are selected separately from room-scoped memory.
-        # Never forward the source lesson, its label or its provenance.
-        shared = []
-        if group and not metadata.get("kanban_task") and not metadata.get("run"):
-            from colonymind.mind import transfer
+    if work_task is not None:
+        work = await work_task
+        if work is not None:
             try:
-                advice = await producers.read(transfer.section, _mind(), group, query_text, default="")
-                if advice:
-                    shared.append(ContextSection(id="colonymind-procedures", title="Shared guidance",
-                                                 body=advice, priority=76))
+                from colonymind.turns.executions import has_work_records, request_work_context
+                if has_work_records(work):
+                    observed = request_work_context(work, session_id=body.context.session_id,
+                                                    limit=8, max_chars=4000)
+                    sections.insert(0, ContextSection(id="colonymind-executions", title="Work observed at turn start",
+                                                      body=observed['text'], priority=73))
             except Exception:
-                logger.debug("shared procedures unavailable", exc_info=True)
-        return sorted([ContextSection(**group_chats.NOTICE), *shared,
-                       *(section for section in sections if section.id in group_chats.KEPT)],
-                      key=lambda section: -(section.priority or 0))
+                logger.debug("execution observation view unavailable", exc_info=True)
+
+    sections = await finish_recall()
     if status_slot is not None:
         status_text = await _status_section(body, recall=recall_semantic)
         status_section = (ContextSection(id=status_slot.id, title=status_slot.title, body=status_text,
