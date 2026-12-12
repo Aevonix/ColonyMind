@@ -75,6 +75,28 @@ async def test_recheck_approved_work_before_worker_pull(fx, change):
     assert fx.store.get(goal.id).outcome == "expired"
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_settled_interest_retires_its_goal_and_waiting_step_after_restart(fx, legacy):
+    goal, first = await adopt(fx)
+    assert goal.dedup_base == "research:local-history"
+    finish(fx, first)
+    fx.shift(minutes=2)
+    await idle(fx)
+    _, second = fx.store.goal_steps(goal.id)
+    assert second.status == "approved"
+    if legacy:
+        fx.store.update(goal.id, dedup_base=None)
+        assert fx.store.get(goal.id).dedup_base is None
+    fx.restart()
+    fx.mind.settle_interest("other topic", cause="turn:other")
+    assert fx.store.get(goal.id).status == "approved"
+    fx.mind.settle_interest(TOPIC, cause="turn:answered")
+    assert fx.store.get(goal.id).status == fx.store.get(second.id).status == "cancelled"
+    assert fx.store.get(first).status == "done"
+    assert not fx.mind.dispatch()
+    assert not (await idle(fx))[0]["formed"]
+
+
 async def test_missing_result_prevents_dependent_work(fx):
     goal, first = await adopt(fx)
     assert finish(fx, first, "No finding: source inaccessible").outcome == "failed"

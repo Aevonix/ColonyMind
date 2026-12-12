@@ -592,10 +592,16 @@ class Mind:
         self.mind_state.delete(f"interest_quiet:{slug(topic)}")
         candidate = drive_functions.research_candidate(topic=topic, why="the owner settled it", sources=[cause],
                                                        salience=0.0, now=now)
-        for row in self.store.intentions(status=["approved", "proposed"], kind=["task", "goal"], limit=500):
-            if row.dedup_base == candidate.dedup_base:
+        pending = self.store.intentions(status=["approved", "proposed", "asked"], kind=["task"], limit=500)
+        for row in [*pending, *self.goals.open()]:
+            # Older adopted goals kept the interest's source but lost its weekly research base.
+            legacy = (row.kind == "goal" and not row.dedup_base and row.drive == "curiosity"
+                      and row.source_type == "interest" and row.source_id == candidate.source_id)
+            if row.dedup_base == candidate.dedup_base or legacy:
                 self.outcomes.record(row.id, status="cancelled", summary="the owner settled it", by="owner",
                                      implicit_verdict=False)
+                if row.kind == "goal":
+                    self._retire_steps(row, "the owner settled it", now)
         concern, _ = self.concerns.bump(drive="curiosity", kind="interest", summary=topic, salience=0.0,
                                         dedup_key=candidate.dedup_key, sources=[cause], detail=candidate.as_detail(),
                                         now=now)

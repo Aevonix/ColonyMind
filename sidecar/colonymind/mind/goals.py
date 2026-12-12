@@ -182,6 +182,7 @@ class Goals:
         return Candidate(
             type=GOAL_TYPE, drive=candidate.drive, kind="goal", title=f"Goal: {candidate.title}"[:160],
             dedup_key=self.key_for(candidate), salience=candidate.salience, cost=candidate.cost,
+            dedup_base=candidate.dedup_base if candidate.type == "research" else None,
             text=str(proposal.get("description") or candidate.text)[:2000], rationale=candidate.rationale,
             evidence=list(candidate.evidence), concern=candidate.concern, topic=topic,
             success_check=proposal.get("success_check") or {"kind": "steps_done", "count": 2},
