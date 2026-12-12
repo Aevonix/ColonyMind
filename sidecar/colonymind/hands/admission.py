@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import timedelta
 import secrets
 
-from . import budgets, locks
+from . import budgets, interactive, locks
 
 
 ACTIVE = ("reserved", "dispatched", "running", "checking", "integrating")
@@ -67,11 +67,12 @@ def choose_route(c, hand, rows):
             blocked[provider] = capacity.reason
             continue
         # A stale owner's allowance is the last resort, even for a primary.
-        score = (not capacity.fresh, rank, capacity.pressure)
+        score = (not capacity.fresh, rank, capacity.pressure,
+                 interactive.preference(family, hand["priority"], capacity))
         choices.setdefault(score, {})[provider] = capacity
     if not choices:
         return None, next(iter(blocked.values()), "contract")
-    peers = choices[min(choices)]
+    peers = choices[interactive.select(choices)]
     provider = preferred_replica(peers)
     return {"provider": provider, "version": candidates[provider]["version"],
             "family": contracts[provider]["family"], "endpoint": peers[provider].endpoint,
