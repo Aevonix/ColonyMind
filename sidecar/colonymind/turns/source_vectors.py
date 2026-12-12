@@ -9,8 +9,9 @@ from __future__ import annotations
 from colonymind.memory import producers, recall_exit, turn_budget
 
 import asyncio
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
+from copy import deepcopy
 import hashlib
 import json
 import time
@@ -139,20 +140,73 @@ def chunks(conn, source):
                 text=asset['description'], asset_hash=asset['asset_hash'])
 
 
-def hydrate(ledger, meta, *, contact_id=None, session_id=None):
+class _HitBatch:
+    """A synchronous worker can reuse its own read handle, never a transaction.
+
+    Keep the per-hit checks and SQL reads. A changed file gets a new handle,
+    and a changed source gets its own index even when its id is unchanged.
+    """
+    def __init__(self, index):
+        self.index = index
+        self.conn = self.identity = None
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def reader(self, ledger):
+        if not producers.active() or not hasattr(ledger, 'db_path'):
+            return closing(ledger._read_connect())
+        stat = ledger.db_path.stat()
+        identity = stat.st_dev, stat.st_ino, stat.st_ctime_ns
+        if self.conn is None or self.identity != identity:
+            self.close()
+            self.conn = ledger._read_connect()
+            self.identity = identity
+        return nullcontext(self.conn)
+
+
+def _first_message(source, digest, index):
+    from colonymind.turns.idempotency import source_message_hash
+    session, raw = source['session_id'], source['messages_json']
+    # Short turns take the ordinary scan. Bound retained input in a long search.
+    if index is None or len(raw) < 2048 or len(raw) > 2_000_000 or not isinstance(digest, str):
+        return next((m for m in json.loads(raw) if source_message_hash(session, m) == digest), None)
+    key = source['turn_id'], session, raw
+    if key not in index:
+        if len(index) >= 32 or sum(len(k[2]) for k in index) + len(raw) > 2_000_000:
+            index.clear()
+        index[key] = iter(json.loads(raw)), {}
+    remaining, first = index[key]
+    if digest not in first:
+        # Preserve next() semantics, including equal hashes and malformed tails.
+        try:
+            for message in remaining:
+                identity = source_message_hash(session, message)
+                first.setdefault(identity, message)
+                if identity == digest:
+                    break
+        except BaseException:
+            # A failed scan consumed an unchecked row. Never let a retry skip it.
+            index.pop(key, None)
+            raise
+    return deepcopy(first.get(digest))
+
+
+def hydrate(ledger, meta, *, contact_id=None, session_id=None, _batch=None):
     """Validate exact lineage and return current source bytes, never vector text."""
     from colonymind.memory import curated
     if curated.is_forgotten(ledger, meta):
         return None
-    return _hydrate_current(ledger, meta, contact_id=contact_id, session_id=session_id)
+    return _hydrate_current(ledger, meta, contact_id=contact_id, session_id=session_id, _batch=_batch)
 
 
-def _hydrate_current(ledger, meta, *, contact_id=None, session_id=None):
+def _hydrate_current(ledger, meta, *, contact_id=None, session_id=None, _batch=None):
     """Read exact current membership after the caller has checked its fence."""
     if meta.get('source_projection') != FORMAT:
         return None
-    from colonymind.turns.idempotency import source_message_hash
-    with closing(ledger._read_connect()) as conn:
+    with (_batch.reader(ledger) if _batch else closing(ledger._read_connect())) as conn:
         from colonymind.turns.source_attribution import is_invalidated
         if is_invalidated(conn, meta.get('source_turn_id')):
             return None
@@ -166,8 +220,7 @@ def _hydrate_current(ledger, meta, *, contact_id=None, session_id=None):
             return None
         if meta.get('scope_key') != _scope_key(source['scope'], source['contact_id'], source['session_id']):
             return None
-        message = next((m for m in json.loads(source['messages_json'])
-                        if source_message_hash(source['session_id'], m) == meta.get('source_message_hash')), None)
+        message = _first_message(source, meta.get('source_message_hash'), _batch.index if _batch else None)
         if message is None:
             return None
         common = {'turn_id': source['turn_id'], 'role': message['role'], 'session_id': source['session_id'],
@@ -357,29 +410,38 @@ class SourceVectors:
             raise
         options = dict(limit=min(25, max(1, limit)),
             filter='scope_key IN (' + ','.join(self.store._quoted(key) for key in keys) + ')')
+        # Await each worker before handing over the index. An abandoned read
+        # ends this search. Never place the index in the request memo, where
+        # another search could race a cancelled worker still unwinding.
+        index = {}
         if recall_request is None:
             hits = await self.store.search(Collection.CONVERSATIONS, vector, **options)
         else:
             try:
                 hits = await self._owner_search(vector, recall_request, options, table,
-                                                 contact_id=contact_id, session_id=session_id)
+                                                 contact_id=contact_id, session_id=session_id, index=index)
             except BaseException as exc:
                 recall_exit.failed(exc, "owner_search")
                 raise
         from colonymind.memory import curated
         return await producers.read(lambda: curated.fenced_read(self.ledger,
-            lambda: self._hydrate_hits(hits, contact_id=contact_id, session_id=session_id),
+            lambda: self._hydrate_hits(hits, contact_id=contact_id, session_id=session_id, index=index),
             empty=([], [])), default=([], []))
 
-    def _hydrate_hits(self, hits, *, contact_id, session_id):
+    def _read_hits(self, hits, *, contact_id, session_id, index):
+        with closing(_HitBatch(index)) as batch:
+            return [(hit, hydrate(self.ledger, hit.metadata, contact_id=contact_id,
+                                  session_id=session_id, _batch=batch))
+                    for hit in hits]
+
+    def _hydrate_hits(self, hits, *, contact_id, session_id, index=None):
         sources, media = [], []
-        for hit in hits:
-            current = hydrate(self.ledger, hit.metadata, contact_id=contact_id, session_id=session_id)
+        for _, current in self._read_hits(hits, contact_id=contact_id, session_id=session_id, index=index):
             if current is not None:
                 (media if current.get('kind') == 'media_description' else sources).append(current)
         return sources, media
 
-    async def _owner_search(self, vector, request, options, table, *, contact_id, session_id):
+    async def _owner_search(self, vector, request, options, table, *, contact_id, session_id, index=None):
         """Pair local searches, then log through Runtime.serve under the checked joint pin.
 
         Async index reads never hold the runtime's thread lock. If a promotion or
@@ -433,9 +495,11 @@ class SourceVectors:
         if memo_key in request.memo:
             return await producers.read(memoized)
 
+        def current_rows(hits):
+            return self._read_hits(hits, contact_id=contact_id, session_id=session_id, index=index)
+
         def current_hits(hits):
-            return [hit for hit in hits if hydrate(self.ledger, hit.metadata,
-                    contact_id=contact_id, session_id=session_id) is not None]
+            return [hit for hit, row in current_rows(hits) if row is not None]
 
         async def predict(pinned):
             state = pinned.state
@@ -454,8 +518,8 @@ class SourceVectors:
                 passages = {row['id']: row['vector'] for row in rows}
                 if set(passages) != {hit.id for hit in hits}:
                     raise ValueError('shown passage vectors changed during recall')
-                adversarial = await producers.read(lambda: [hit.id for hit in hits if (hydrate(self.ledger, hit.metadata,
-                    contact_id=contact_id, session_id=session_id) or {}).get('role') != 'user'])
+                adversarial = await producers.read(lambda: [hit.id for hit, row in current_rows(hits)
+                    if (row or {}).get('role') != 'user'])
                 scores = driver.learner.rank_scores(state, vector, passages,
                     shown=list(passages), adversarial=adversarial)
                 hits.sort(key=lambda hit: scores[hit.id], reverse=True)
@@ -468,9 +532,9 @@ class SourceVectors:
             served_hits = await producers.read(current_hits, served_hits)
             reference_hits = await producers.read(current_hits, reference_hits)
             passages = {}
-            for hit in served_hits + reference_hits:
-                current = await producers.read(hydrate, self.ledger, hit.metadata,
-                    contact_id=contact_id, session_id=session_id)
+            combined = served_hits + reference_hits
+            rows = await producers.read(current_rows, combined) if combined else []
+            for hit, current in rows:
                 if current is not None:
                     passages[hit.id] = {"id": hit.id, "source_id": current["turn_id"],
                         "message_hash": hit.metadata.get("source_message_hash"),
