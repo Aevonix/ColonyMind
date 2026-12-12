@@ -154,7 +154,7 @@ def build_prompt(concern: Concern, candidate: Candidate, *, open_goals: int, may
                      "warrants work over several days with a checkable end. Work that needs more than one run "
                      f"is a goal of at most {max_tasks} steps, one run each: list them in steps.")
         if candidate.type == "research" and candidate.drive == "curiosity" and max_tasks > 1:
-            lines.append(research_plan.SEQUENCE_GUIDANCE)
+            lines.append(research_plan.guidance(max_tasks))
     else:
         lines.append("Do not propose a goal; the goal budget is full. If the work needs more than one run, "
                      "the body is its first run only.")
@@ -275,7 +275,7 @@ def apply_proposal(candidate: Candidate, concern: Concern, proposal: Dict[str, A
             "success_check": goal_check,
             "horizon_days": max(1, min(max_days, int(horizon) if isinstance(horizon, int) else max_days)),
             "tasks": tasks,
-            **research_plan.from_proposal(candidate, proposal, tasks, goal_check),
+            **research_plan.from_proposal(candidate, proposal, tasks, goal_check, max_tasks=max_tasks),
         }
     else:
         candidate.kind = "task"

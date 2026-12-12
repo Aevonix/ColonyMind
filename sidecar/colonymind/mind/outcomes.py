@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
-from . import research_plan, research_review
+from . import research_plan, research_replication, research_review
 from .answers import EXPLICIT, PATHS as ANSWER_PATHS
 from .rank import CHECK_IN_TYPES, OUTREACH_ANSWER, OUTREACH_TOPIC, OUTREACH_TYPES
 
@@ -432,9 +432,10 @@ class Outcomes:
             assessment = "incomplete"
             if outcome == "done":
                 previous = [step for step in self.store.goal_steps(row.parent_goal_id) if step.id != row.id]
-                assessment = parsed.assess(previous)
+                receipt = updates.get("hermes_ref", row.hermes_ref)
+                assessment = research_review.assessment(row, parsed, previous, receipt)
             review = {"assessment": assessment, "gap": bool(parsed.gap)}
-            check_result = assessment in {"source_supplied", "report_only"}
+            check_result = assessment in {"source_supplied", "report_only", research_replication.CORROBORATED}
         elif (row.kind == "goal" and by == "mind" and outcome in {"done", "expired"}
               and research_plan.sequential(context.get("plan"))):
             review = research_review.checkpoint(context["plan"], self.store.goal_steps(row.id))
@@ -521,10 +522,18 @@ class Outcomes:
         if self.autobiography is not None and updated is not None and lineage is not None:
             self.autobiography.record(updated.id, f"outcome_{outcome}", self._narrate(updated, check_result),
                                       outcome=outcome, verified=verifier, lineage=lineage)
-            if updated.type in FINDING_TYPES and review is not None:
+            if review and review.get("replication") == research_replication.CORROBORATED and outcome == "done":
+                # Keep a pointer rather than indexing the claim forever. A later correction may invalidate it.
+                primary, check = review["accepted"][-2:]
+                topic = self._topic(updated)
+                self.autobiography.record(updated.id, "finding",
+                                          f"At closure two reports agreed on {topic}. Check current findings "
+                                          f"{primary} and {check} for corrections before relying on them.",
+                                          topic=topic, verified=verifier, audience="owner")
+            elif updated.type in FINDING_TYPES and review is not None:
                 # Persist structured-only findings too. The source is the worker, not an independent judge.
                 entry = research_review.accepted(updated)
-                if entry:
+                if entry and not context.get(research_replication.ROLE):
                     self.autobiography.record(updated.id, "finding", entry.memory(self._topic(updated)),
                                               topic=self._topic(updated), verified=verifier, audience="owner")
             elif outcome == "done" and updated.type in FINDING_TYPES and str(summary or "").strip():

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from colonymind.config import env_bool
 
+from . import research_replication as replication
 from . import research_review
 from .drives import task_body
 
@@ -22,7 +23,23 @@ SEQUENCE_GUIDANCE = (
 )
 
 
-def from_proposal(candidate, proposal, tasks, check):
+def guidance(max_tasks):
+    if max_tasks >= 3 and replication.enabled():
+        return (f"{SEQUENCE_GUIDANCE} For multi-run research, phrase goal.description as a specific "
+                f"question with a short checkable answer. Plan at most {max_tasks - 1} runs. "
+                "The system reserves one further run for an independent source check.")
+    return SEQUENCE_GUIDANCE
+
+
+def step_policy(item):
+    return {key: item[key] for key in (research_review.EVIDENCE_VERSION, replication.ROLE) if key in item}
+
+
+def replica(context):
+    return (context or {}).get(replication.ROLE) == replication.CHECK
+
+
+def from_proposal(candidate, proposal, tasks, check, *, max_tasks=None):
     steps = proposal.get("steps")
     if (candidate.type != "research" or candidate.parent_goal_id or candidate.drive != "curiosity"
             or not isinstance(steps, list) or not 2 <= len(steps) <= tasks
@@ -35,13 +52,24 @@ def from_proposal(candidate, proposal, tasks, check):
     if not isinstance(first, str) or not 0 < len(first.strip()) <= MAX_BRIEF:
         return {}
     # Snapshot the contract once. Later configuration changes apply to new plans only.
-    policy = {research_review.EVIDENCE_VERSION: 1} if env_bool("COLONYMIND_RESEARCH_REQUIRE_EVIDENCE") else {}
     # Do not import arbitrary plan dictionaries or a worker-supplied effect.
-    return {"plan": [
+    plan = [
         {"kind": KIND, "title": step.strip(), "body": first.strip() if index == 0 else step.strip(),
-         "success_check": {"kind": "result_field", "field": "finding"}, **policy}
+         "success_check": {"kind": "result_field", "field": "finding"}}
         for index, step in enumerate(steps)
-    ]}
+    ]
+    if replication.enabled():
+        goal = proposal.get("goal")
+        question = goal.get("description") if isinstance(goal, dict) else ""
+        if not isinstance(question, str) or not question.strip():
+            question = steps[-1]
+        result = replication.extend(plan, question.strip()[:1000], max_tasks if max_tasks is not None else tasks)
+    else:
+        result = {"plan": plan}
+    if replication.ROLE in plan[0] or env_bool("COLONYMIND_RESEARCH_REQUIRE_EVIDENCE"):
+        for item in plan:
+            item[research_review.EVIDENCE_VERSION] = 1
+    return result
 
 
 def sequential(plan):
@@ -72,19 +100,41 @@ def satisfied(plan, steps):
     return len(steps) == len(plan) == len(research_review.checkpoint(plan, steps)["accepted"])
 
 
+def conclusion(plan, steps):
+    """Select the original conclusion only after its independent check is still valid."""
+    if not sequential(plan) or len(plan) != len(steps):
+        return None
+    review = research_review.checkpoint(plan, steps)
+    if len(review["accepted"]) != len(plan):
+        return None
+    if "replication" in review:
+        return steps[-2] if review["replication"] == replication.CORROBORATED else None
+    return steps[-1]
+
+
 def brief(goal, plan, index, steps):
+    item = plan[index]
+    if replica(item):
+        # No prior answer, locator, step references or worker reports in this task.
+        return task_body(
+            description=("Independently investigate using a fresh primary source or a distinct test. "
+                         "Do not use prior reports, conversation history or recalled answers as evidence. "
+                         + replication.INSTRUCTIONS.format(question=item["body"])),
+            drive=goal.drive, concern="", evidence=[f"goal:{goal.id}"])
     review = ("Check previous findings against the sources. Address reported gaps within this step. "
               "Identify contradictions or independent support. " if index else "")
     if index == len(plan) - 1:
         review += "Conclude the overall research question. State what remains unsettled. "
     if plan[index].get(research_review.EVIDENCE_VERSION):
         review += "A finding requires a separate evidence line. Do not repeat the claim as its own support. "
+    instructions = ("Report distinct progress in these lines:\n"
+                    "finding: <specific result>\nevidence: <source and locator or reproducible observation>\n"
+                    "gap: <material uncertainty, or none>\n"
+                    "If evidence is missing, omit the finding and report the blocker.")
+    if item.get(replication.ROLE) == replication.PRIMARY:
+        instructions = replication.INSTRUCTIONS.format(question=item["question"])
     return task_body(
-        description=(f"Research step {index + 1} of {len(plan)}. {plan[index]['body']}\n"
-                     f"{review}Report distinct progress in these lines:\n"
-                     "finding: <specific result>\nevidence: <source and locator or reproducible observation>\n"
-                     "gap: <material uncertainty, or none>\n"
-                     "If evidence is missing, omit the finding and report the blocker."),
+        description=f"Research step {index + 1} of {len(plan)}. {item['body']}\n{review}{instructions}",
         drive=goal.drive, concern=goal.description[:180],
         evidence=[f"goal:{goal.id}", *(f"step:{row.id}" for row in steps)],
         context=research_review.handoff(steps))

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import json
 import re
 
+from . import research_replication as replication
+
 HANDOFF = 480
 EVIDENCE_VERSION = "research_evidence_version"
 NEGATIVE = {"wrong", "not_useful", "dismissed"}
@@ -109,31 +111,63 @@ def accepted(row):
     return report if report.usable else None
 
 
+def assessment(row, report, earlier, receipt):
+    """The independent check consumes original task rows, never the worker's own grade."""
+    initial = report.assess(earlier)
+    if (row.context or {}).get(replication.ROLE) != replication.CHECK or initial not in {"source_supplied", "repeated"}:
+        return initial
+    if row.hermes_ref and receipt != row.hermes_ref:
+        return "same_run"
+    return replication.compare(earlier, accepted(earlier[-1]) if earlier else None, report, receipt)
+
+
 def checkpoint(plan, steps):
     """Accept only a contiguous prefix. A late correction also invalidates dependent results."""
     refs, cited, gaps = [], [], []
     review = {"planned": len(plan), "accepted": refs, "cited": cited, "gaps": gaps}
+    tagged = any(item.get(replication.ROLE) for item in plan)
+    if tagged:
+        review["replication"] = "pending"
     for index, row in enumerate(steps):
         pos = (row.context or {}).get("plan_step")
         if index >= len(plan) or type(pos) is not int or pos != index:
             review["stopped"] = "missing step"
             break
+        role = plan[index].get(replication.ROLE)
+        if tagged and (not role or role != (row.context or {}).get(replication.ROLE)
+                       or (row.context or {}).get(EVIDENCE_VERSION) != 1):
+            review.update(stopped="missing policy", replication="invalidated")
+            break
         report = accepted(row)
+        if report and role == replication.CHECK:
+            # A previously good pair may no longer have distinct sources or a valid prerequisite.
+            comparison = assessment(row, report, steps[:index], row.hermes_ref)
+            review["replication"] = comparison
+            if comparison != replication.CORROBORATED:
+                review["stopped"] = replication.REASONS.get(comparison, "invalidated prerequisite")
+                break
         if not report:
             if row.verdict in NEGATIVE:
                 review["stopped"] = "corrected finding"
             elif row.outcome and row.outcome != "blocked":
-                assessment = ((row.result_metadata or {}).get("research_review") or {}).get("assessment")
+                grade = ((row.result_metadata or {}).get("research_review") or {}).get("assessment")
                 review["stopped"] = {
                     "missing_finding": "missing finding", "unsupported": "missing support",
                     "prerequisite_lost": "invalidated prerequisite", "repeated": "repeated finding",
-                }.get(assessment, "incomplete step")
+                    **replication.REASONS,
+                }.get(grade, "incomplete step")
+                if tagged:
+                    review["replication"] = grade if grade in replication.REASONS else "unresolved"
             break
+        if role == replication.PROVISIONAL:
+            review["replication"] = "provisional"
         refs.append(row.id)
         if report.evidence:
             cited.append(row.id)
         if report.gap:
             gaps.append(row.id)
+    if tagged and review.get("stopped") and review["replication"] in {"pending", "prerequisite_lost"}:
+        review["replication"] = "invalidated"
     return review
 
 
@@ -142,6 +176,8 @@ def review_line(checkpoint):
     steps = checkpoint["accepted"]
     latest = f" Latest report: {steps[-1]}." if steps else ""
     reason = f" Stopped for {checkpoint['stopped']}." if checkpoint.get("stopped") else ""
+    if "replication" in checkpoint:
+        reason += f" Independent check: {checkpoint['replication']}."
     return (f"Research progress {len(steps)}/{checkpoint['planned']} at closure. "
             f"Sources supplied for {len(checkpoint['cited'])}. "
             f"Gaps reported in {len(checkpoint['gaps'])}." + reason + latest)

@@ -222,8 +222,7 @@ class Goals:
         extra = {"plan_step": index, "plan_kind": str(item.get("kind") or "step")}
         if research_plan.sequential(plan):
             body = research_plan.brief(goal, plan, index, self.steps(goal))
-            if research_review.EVIDENCE_VERSION in item:
-                extra[research_review.EVIDENCE_VERSION] = item[research_review.EVIDENCE_VERSION]
+            extra.update(research_plan.step_policy(item))
         else:
             body = str(item["body"])
         return Candidate(
