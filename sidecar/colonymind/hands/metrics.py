@@ -32,7 +32,8 @@ _DECODE = {
     "vllm": ("vllm:generation_tokens_total", "vllm:request_decode_time_seconds_count",
              "vllm:request_decode_time_seconds_sum", "process_start_time_seconds"),
 }
-_COUNTERS = frozenset(name for names in _DECODE.values() for name in names)
+_FILL = "tensorfold:filling_prompt_tokens_left"
+_COUNTERS = frozenset(name for names in _DECODE.values() for name in names) | {_FILL}
 _PREFIXES = tuple(_SOURCES) + tuple(_COUNTERS)
 
 
@@ -105,4 +106,9 @@ def parse_metrics(text, *, with_decode=False):
         reading[key] = value
     if with_decode and not invalid_counters.intersection(_DECODE.get(engine, ())):
         reading["decode"] = _decode_totals(engine, samples, labels)
+    # Optional instantaneous work estimate. Never sum ambiguous stream samples.
+    if with_decode and engine == "tensorfold" and _FILL not in invalid_counters:
+        left = samples.get(_FILL, ())
+        if len(left) == 1 and left[0].is_integer() and reading["running"]:
+            reading["prefill_left"] = int(left[0])
     return reading

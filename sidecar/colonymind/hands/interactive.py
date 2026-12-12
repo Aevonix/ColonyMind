@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import os
 
+# One large in-flight prefill can occupy an engine with most lanes still free.
+LONG_PREFILL = 8192
+
 
 def preference(family, priority, capacity):
     """Only configured peers can change order. Never add, deny or reserve a route.
@@ -17,9 +20,10 @@ def preference(family, priority, capacity):
     primary, sep, alternate = policy.partition(">")
     if not sep or not primary or not alternate or alternate == primary or ">" in alternate:
         return 0
-    if family == primary and capacity.pressure >= 0.60:
+    long_fill = capacity.prefill_left >= LONG_PREFILL
+    if family == primary and (long_fill or capacity.pressure >= 0.60):
         return 1
-    if family == alternate and capacity.pressure < 0.40:
+    if family == alternate and not long_fill and capacity.pressure < 0.40:
         return -1
     return 0
 

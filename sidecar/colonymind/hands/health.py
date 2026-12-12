@@ -19,6 +19,7 @@ class Capacity:
     pressure: float = 0.0
     fresh: bool = True
     decode_tok_s: float | None = None
+    prefill_left: int = 0
 
 
 class EngineHealth:
@@ -32,13 +33,14 @@ class EngineHealth:
         self._windows = {}
         self._rates = {}
 
-    def record(self, family, *, running, waiting, kv, decode=None):
+    def record(self, family, *, running, waiting, kv, decode=None, prefill_left=0):
         if (not all(isfinite(x) and x >= 0 for x in (running, waiting))
                 or (kv is not None and (not isfinite(kv) or not 0 <= kv <= 1))):
             self.invalidate(family)
             return
         now = self.clock()
-        self.readings[family] = ({"running": running, "waiting": waiting, "kv": kv}, now)
+        self.readings[family] = ({"running": running, "waiting": waiting, "kv": kv,
+                                  "prefill_left": prefill_left}, now)
         if decode is None:
             self._forget_rate(family)
         else:
@@ -122,7 +124,8 @@ class EngineHealth:
                 or not limit or load >= limit):
             return Capacity(endpoint, "engine_busy")
         pressure = max(assigned, load + metrics["waiting"]) / limit
-        return Capacity(endpoint, None, pressure=pressure, decode_tok_s=self._rates.get(endpoint))
+        return Capacity(endpoint, None, pressure=pressure, decode_tok_s=self._rates.get(endpoint),
+                        prefill_left=metrics["prefill_left"])
 
     def admit(self, family, priority, occupied):
         """Compatibility API for callers with only a shared family meter."""
