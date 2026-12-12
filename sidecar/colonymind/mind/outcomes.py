@@ -428,7 +428,7 @@ class Outcomes:
         context = row.context if isinstance(row.context, dict) else {}
         review = None
         if row.parent_goal_id and context.get("plan_kind") == research_plan.KIND:
-            parsed = research_review.read(summary, result)
+            parsed = research_review.read(summary, result, context=context)
             assessment = "incomplete"
             if outcome == "done":
                 previous = [step for step in self.store.goal_steps(row.parent_goal_id) if step.id != row.id]

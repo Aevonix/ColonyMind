@@ -219,8 +219,13 @@ class Goals:
             return None
         plan = plan_of(goal)
         item = plan[index]
-        body = (research_plan.brief(goal, plan, index, self.steps(goal))
-                if research_plan.sequential(plan) else str(item["body"]))
+        extra = {"plan_step": index, "plan_kind": str(item.get("kind") or "step")}
+        if research_plan.sequential(plan):
+            body = research_plan.brief(goal, plan, index, self.steps(goal))
+            if research_review.EVIDENCE_VERSION in item:
+                extra[research_review.EVIDENCE_VERSION] = item[research_review.EVIDENCE_VERSION]
+        else:
+            body = str(item["body"])
         return Candidate(
             type=str(item.get("type") or STEP_TYPE), drive=goal.drive or "curiosity", kind="task",
             title=f"Step {ordinal} of goal: {item.get('title') or topic}"[:160],
@@ -231,7 +236,7 @@ class Goals:
             text=body, open_ended=False, success_check=item.get("success_check"),
             concern_kind="goal_step", parent_goal_id=goal.id,
             source_type=str(item.get("source_type") or "goal"), source_id=str(item.get("source_id") or goal.id),
-            extra={"plan_step": index, "plan_kind": str(item.get("kind") or "step")})
+            extra=extra)
 
     # -- closing ----------------------------------------------------------------------
 

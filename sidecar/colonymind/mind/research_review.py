@@ -11,7 +11,10 @@ import json
 import re
 
 HANDOFF = 480
+EVIDENCE_VERSION = "research_evidence_version"
 NEGATIVE = {"wrong", "not_useful", "dismissed"}
+NO_SUPPORT = {"no evidence", "no evidence available", "no supporting evidence", "no source", "no support", "no sources",
+              "insufficient evidence", "missing evidence", "evidence unavailable", "source unavailable"}
 EMPTY = {"", "null", "none", "n/a", "unknown", "false", "blocked", "unavailable", "missing",
          "no evidence", "no source", "none available", "insufficient evidence", "not available"}
 FIELDS = re.compile(r"(?im)^[ \t]*(?:[-*] )?[*_]*(finding|evidence|source|gap)[*_]*[ \t]*[:=][* \t]*([^\r\n]*)")
@@ -57,8 +60,13 @@ class Report:
         return "source_supplied" if self.evidence else "report_only"
 
 
-def read(summary, result):
-    """Prefer structured fields. Older inline reports remain usable without a separate source field."""
+def _normalized(raw):
+    """Ignore punctuation and formatting when checking support against the finding."""
+    return " ".join(re.findall(r"[^\W_]+", raw.casefold())) if isinstance(raw, str) else ""
+
+
+def read(summary, result, *, context=None):
+    """Use the step's saved policy for settlement and replay. Unversioned reports stay compatible."""
     text = (summary or "").strip()
     fields = {k.lower(): v for k, v in FIELDS.findall(text)}
     if text.startswith("{"):
@@ -70,23 +78,34 @@ def read(summary, result):
             fields = parsed
         else:
             fields = {}
+    required = (context or {}).get(EVIDENCE_VERSION) == 1
     if isinstance(result, dict):
+        if required and "source" in result:
+            fields.pop("evidence", None)  # An explicit structured source supersedes inline evidence.
         fields.update(result)
     raw = fields.get("evidence", fields.get("source"))
+    finding = _value(fields.get("finding"))
+    gap = fields.get("gap")
+    if required:
+        sources = raw[:4] if isinstance(raw, list) else [raw]
+        invalid = NO_SUPPORT | EMPTY | {"n a", _normalized(finding)}
+        evidence = ", ".join(s for s in map(_value, sources) if _normalized(s) not in invalid)
+        # An explicit admission of missing support is different from a harmless "gap: none".
+        missing = _normalized(gap) in NO_SUPPORT
+        return Report(finding, evidence, gap if missing else _value(gap), missing or not evidence)
     if isinstance(raw, list):
         raw = ", ".join(filter(None, map(_value, raw[:4])))
     evidence = _value(raw)
-    finding = _value(fields.get("finding"))
     missing = ("evidence" in fields or "source" in fields) and not evidence
     circular = bool(evidence) and finding.casefold().rstrip(".") == evidence.casefold().rstrip(".")
-    return Report(finding, evidence, _value(fields.get("gap")), missing or circular)
+    return Report(finding, evidence, _value(gap), missing or circular)
 
 
 def accepted(row):
     if (row.status != "done" or row.outcome != "done" or row.verified not in {"check", "owner"}
             or row.verdict in NEGATIVE):
         return None
-    report = read(row.result, (row.result_metadata or {}).get("result"))
+    report = read(row.result, (row.result_metadata or {}).get("result"), context=getattr(row, "context", None))
     return report if report.usable else None
 
 

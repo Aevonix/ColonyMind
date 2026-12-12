@@ -6,6 +6,8 @@ A missing prerequisite stops a dependent plan, never an automatic replay.
 """
 from __future__ import annotations
 
+from colonymind.config import env_bool
+
 from . import research_review
 from .drives import task_body
 
@@ -32,10 +34,12 @@ def from_proposal(candidate, proposal, tasks, check):
     first = proposal.get("body")
     if not isinstance(first, str) or not 0 < len(first.strip()) <= MAX_BRIEF:
         return {}
+    # Snapshot the contract once. Later configuration changes apply to new plans only.
+    policy = {research_review.EVIDENCE_VERSION: 1} if env_bool("COLONYMIND_RESEARCH_REQUIRE_EVIDENCE") else {}
     # Do not import arbitrary plan dictionaries or a worker-supplied effect.
     return {"plan": [
         {"kind": KIND, "title": step.strip(), "body": first.strip() if index == 0 else step.strip(),
-         "success_check": {"kind": "result_field", "field": "finding"}}
+         "success_check": {"kind": "result_field", "field": "finding"}, **policy}
         for index, step in enumerate(steps)
     ]}
 
@@ -73,6 +77,8 @@ def brief(goal, plan, index, steps):
               "Identify contradictions or independent support. " if index else "")
     if index == len(plan) - 1:
         review += "Conclude the overall research question. State what remains unsettled. "
+    if plan[index].get(research_review.EVIDENCE_VERSION):
+        review += "A finding requires a separate evidence line. Do not repeat the claim as its own support. "
     return task_body(
         description=(f"Research step {index + 1} of {len(plan)}. {plan[index]['body']}\n"
                      f"{review}Report distinct progress in these lines:\n"

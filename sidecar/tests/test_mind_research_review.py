@@ -138,3 +138,88 @@ async def test_research_can_only_overturn_a_failed_approach_with_owner_verificat
 
 def test_repeating_the_claim_as_its_own_source_does_not_count_as_support():
     assert not research_review.read("", {"finding": CLAIM, "evidence": CLAIM.lower()}).usable
+
+
+REQUIRE_EVIDENCE = "COLONYMIND_RESEARCH_REQUIRE_EVIDENCE"
+
+
+async def test_evidence_policy_is_bound_at_adoption_and_survives_restarts(fx, monkeypatch):
+    monkeypatch.setenv(REQUIRE_EVIDENCE, "1")
+    goal, first = await adopt(fx)
+    assert all(step["research_evidence_version"] == 1 for step in goal.context["plan"])
+    monkeypatch.delenv(REQUIRE_EVIDENCE)
+    fx.restart()
+    assert finish(fx, first, FIRST).outcome == "done"
+    fx.shift(minutes=1)
+    await idle(fx)
+    second, = fx.mind.dispatch()
+    assert "separate evidence line" in second["body"]
+    assert fx.store.get(second["id"]).context["research_evidence_version"] == 1
+    fx.mind.bound(second["id"], "kanban:s2")
+    fx.restart()
+    row = fx.mind.outcomes.record(second["id"], status="done", hermes_ref="kanban:s2",
+                                  result={"finding": "Unsupported registry claim 8523."})
+    assert row.outcome == "failed" and not row.result_metadata["check"]["passed"]
+    assert row.result_metadata["research_review"]["assessment"] == "unsupported"
+    assert not row.result_metadata["breaker"]["counted"]
+    await idle(fx)
+    closed = fx.store.get(goal.id)
+    assert closed.outcome == "expired" and "missing support" in closed.result
+    assert closed.result_metadata["research_review"]["accepted"] == [first]
+    assert not fx.mind.dispatch()
+
+
+async def test_existing_plan_keeps_its_contract_when_evidence_becomes_required(fx, monkeypatch):
+    monkeypatch.delenv(REQUIRE_EVIDENCE, raising=False)
+    goal, first = await adopt(fx)
+    monkeypatch.setenv(REQUIRE_EVIDENCE, "1")
+    fx.restart()
+    row = finish(fx, first)
+    assert row.outcome == "done" and research_review.accepted(row)
+    fx.shift(minutes=1)
+    await idle(fx)
+    second, = fx.mind.dispatch()
+    fx.mind.bound(second["id"], "kanban:s2")
+    fx.mind.outcomes.record(second["id"], status="done", hermes_ref="kanban:s2",
+                            summary="finding: Volume 4 agrees with the deed.")
+    await idle(fx)
+    assert fx.store.get(goal.id).outcome == "done"
+
+
+@pytest.mark.parametrize(("evidence", "gap", "valid"), [
+    (None, "", False),
+    ([], "none", False),
+    (["none", "N/A", "<source>"], "", False),
+    ("---", "none", False),
+    (f"**{CLAIM.upper()}**", "", False),
+    (f"__{CLAIM.lower()}__", "", False),
+    ([CLAIM, CLAIM], "", False),
+    (SOURCE, "No evidence.", False),
+    ([CLAIM, SOURCE], "none", True),
+    (SOURCE, GAP, True),
+])
+def test_support_is_rechecked_from_persisted_steps(evidence, gap, valid):
+    result = {"finding": CLAIM, "gap": gap}
+    if evidence is not None:
+        result["source"] = evidence
+    row = SimpleNamespace(status="done", outcome="done", verified="check", verdict=None, result="",
+                          result_metadata={"result": result, "research_review": {"assessment": "source_supplied"}},
+                          context={"plan_step": 0, "research_evidence_version": 1}, id="step-1")
+    assert bool(research_review.accepted(row)) is valid
+    assert bool(research_review.handoff([row])) is valid
+    assert research_plan.satisfied([{}], [row]) is valid
+
+
+def test_structured_source_supersedes_inline_evidence():
+    report = research_review.read(FIRST, {"source": None}, context={"research_evidence_version": 1})
+    assert report.unsupported and not report.usable
+
+
+async def test_explicit_absence_of_support_blocks_dependent_step(fx, monkeypatch):
+    monkeypatch.setenv(REQUIRE_EVIDENCE, "1")
+    goal, first = await adopt(fx)
+    row = finish(fx, first, f"finding: {CLAIM}\nevidence: {SOURCE}\ngap: no evidence")
+    assert row.outcome == "failed"
+    assert row.result_metadata["research_review"] == {"assessment": "unsupported", "gap": True}
+    await idle(fx)
+    assert fx.store.get(goal.id).outcome == "expired" and not fx.mind.dispatch()
