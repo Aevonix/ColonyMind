@@ -688,7 +688,9 @@ class Ideas:
             sources = bounded
             fingerprint = digest([(s["key"], s["revision"]) for s in sources])
             if sources and self.mind.router is not None:
-                deadline = self.mind.router.function_deadline_seconds(context={"task": "mind_deliberate"}) \
+                from . import project_ideas
+                route = project_ideas.synthesis_context(batch)
+                deadline = self.mind.router.function_deadline_seconds(context=route) \
                     if hasattr(self.mind.router, "function_deadline_seconds") else None
                 if (isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline)
                         or not 0 < deadline):
@@ -698,17 +700,16 @@ class Ideas:
                 per_call = "up to three" if len(chunks) > 1 else "up to six"
                 prompt = named(PROMPT.replace("up to six", per_call))
                 if batch is not None and batch.project:
-                    from .project_ideas import GUIDANCE
                     prompt = prompt.replace("up to six useful unresolved personal work offers",
                                             "at most one project plan").replace(
-                        "packet|renewal|document|calendar", "packet") + GUIDANCE
+                        "packet|renewal|document|calendar", "packet") + project_ideas.GUIDANCE
                 for chunk in chunks:
                     try:
                         response = await complete(
                             messages=[{"role": "system", "content": prompt},
                                       {"role": "user", "content": dumps([{k: s[k] for k in ("key", "tool", "account", "value")}
                                                                          for s in chunk])}],
-                            context={"task": "mind_deliberate", "max_output_tokens": 4000,
+                            context={**route, "max_output_tokens": 4000,
                                      "workload": "background"}, deadline=deadline)
                         usage = {"tokens": response.usage, "cost_usd": response.cost_usd, "model": response.model_id}
                         result = answer(response.content, "offers")
@@ -742,7 +743,7 @@ class Ideas:
                                               "anchor": offer.get("anchor"), "facts": [f.get("quote") for f in offer.get("facts", [])
                                                                                        if isinstance(f, dict)],
                                               "rejected": reason} for i, (offer, reason) in enumerate(failures)])}],
-                                context={"task": "mind_deliberate", "max_output_tokens": 4000,
+                                context={**route, "max_output_tokens": 4000,
                                          "workload": "background"}, deadline=deadline)
                             copies = answer(response.content, "copies").get("copies")
                             if not isinstance(copies, list):

@@ -11,7 +11,7 @@ from functools import lru_cache
 import os
 import re
 
-from colonymind.config import env_bool
+from colonymind.config import env_bool, env_choice
 from colonymind.util.temporal import parse_utc
 
 from . import idea_discovery as discovery
@@ -33,7 +33,20 @@ Use family "packet", include every source key once and quote one exact excerpt p
 in facts. Each excerpt must distinguish its task. Prefer the full description up to 500 characters.
 Offer a private next-step plan and open decisions. Identify an actual shared blocker or useful
 order of work. Never invent dependencies or imply work was completed.
-If separate handling would be better, return {"offers":[]}."""
+If separate handling would be better, return {"offers":[]}.
+Use dates in content only when supplied as due_at. Copy just the exact YYYY-MM-DD part, including the year. \
+Never spell out or shorten dates. Use no other numbers. In the title, summary and fitReason paraphrase the work. \
+Never repeat six consecutive words from a description. Keep the summary to one sentence starting with I’ll and \
+ending with a period."""
+
+
+def synthesis_context(batch):
+    """Select one role for a project proposal, any copy repair and their deadlines."""
+    context = {"task": "mind_deliberate"}
+    if (batch is not None and batch.project
+            and env_choice("COLONYMIND_PROJECT_ROLE", ("planning", "reasoning"), "reasoning") == "planning"):
+        context["function_role"] = "planning"
+    return context
 
 
 @lru_cache(maxsize=1)

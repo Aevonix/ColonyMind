@@ -103,3 +103,8 @@ after a switch to classic discovery. Planning never closes the commitments
 or sends a message. Check `last_discovery.project_members` for the size
 of the latest joint review. Run `python -m pytest tests/test_project_ideas.py`
 from the sidecar directory for offline coverage.
+
+An optional `COLONYMIND_PROJECT_ROLE=planning` selects the router's planning role for joint proposals
+and their display text repairs. The default keeps the normal deliberation route. Ordinary commitments,
+connector work and execution of accepted plans retain their existing routes. The same source, deadline,
+authorization and withdrawal checks apply on either route.

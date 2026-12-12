@@ -254,3 +254,27 @@ async def test_live_worker_boundary_is_unchanged(tmp_path, monkeypatch, level, e
     finally:
         routes.set_mind(None)
         fx.store.close()
+
+
+
+async def test_planning_role_applies_to_project_call_and_deadline_only(env, commitments, monkeypatch):
+    monkeypatch.setenv("COLONYMIND_PROJECT_ROLE", "planning")
+    assert project_ideas.synthesis_context(None) == {"task": "mind_deliberate"}
+    pair(env, commitments)
+    original = env.model.complete
+    routes = []
+
+    async def capture(messages, **kwargs):
+        routes.append(kwargs["context"])
+        return await original(messages, **kwargs)
+
+    def deadline(*, context):
+        routes.append(context)
+        return 60
+
+    monkeypatch.setattr(env.model, "complete", capture)
+    monkeypatch.setattr(env.model, "function_deadline_seconds", deadline, raising=False)
+    await advance(env, 3 * 1440)
+    assert len(env.ideas.catalog()) == 1
+    assert len(routes) == 2 and all(route["function_role"] == "planning" for route in routes)
+    assert routes[1]["workload"] == "background"
