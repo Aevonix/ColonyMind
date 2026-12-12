@@ -366,9 +366,13 @@ class Lessons:
         if not self.available:
             return []
         with closing(self.ledger._connect()) as conn:
+            # Name both scopes in the ledger's CHECK so source_contact_scope can seek this session.
+            # IFNULL has the same two-argument semantics as COALESCE. Keeping the expression distinct
+            # from source_occurrence_time avoids scanning the owner's entire history in time order.
             rows = conn.execute(
-                "SELECT turn_id, messages_json, coalesce(occurred_at, ingested_at) AS at FROM turn_sources "
-                "WHERE contact_id=? AND session_id=? AND turn_id LIKE ? ORDER BY at, rowid",
+                "SELECT turn_id, messages_json, ifnull(occurred_at, ingested_at) AS at FROM turn_sources "
+                "WHERE contact_id=? AND scope IN ('person','session') AND session_id=? AND turn_id LIKE ? "
+                "ORDER BY at, rowid",
                 (self.owner_id, SESSION, PREFIX + "%")).fetchall()
         entries = []
         for row in rows:
