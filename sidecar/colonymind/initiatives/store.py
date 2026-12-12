@@ -276,6 +276,8 @@ class InitiativeStore:
             ('owner_goal','owner_subgoal','owner_goal_progress')""")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_initiatives_kind ON initiatives(kind, status)")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_initiatives_mind_source
+            ON initiatives(source_type, source_id) WHERE kind IS NOT NULL AND source_id IS NOT NULL""")
         conn.execute("""CREATE INDEX IF NOT EXISTS idx_initiatives_goal_steps
             ON initiatives(parent_goal_id, created_at) WHERE kind='task'""")
         conn.execute("""CREATE INDEX IF NOT EXISTS idx_initiatives_lessons ON initiatives(created_at DESC)
@@ -597,6 +599,32 @@ class InitiativeStore:
         if row:
             return StoredInitiative.from_row(dict(row))
         return None
+
+    def covered_commitments(self, ids: set[str]) -> set[str]:
+        """Commitments with a previous intention or outreach, even beyond the recent page.
+
+        A prior reminder suppresses optional discovery. It never closes the source
+        or prevents the duty drive acting on a rescheduled obligation.
+        """
+        if not ids:
+            return set()
+        marks = ",".join("?" for _ in ids)
+        rows = self._db.execute(f"""
+            SELECT source_type, source_id FROM generic_initiatives WHERE kind IS NOT NULL
+             AND source_type='commitment' AND source_id IN ({marks})
+             UNION ALL
+            SELECT source_type, source_id FROM generic_initiatives WHERE kind IS NOT NULL
+             AND source_type='outreach' AND source_id IN ({marks})""",
+            (*ids, *(f"commitment:{ident}" for ident in ids)))
+        return {ident if kind == "commitment" else ident.removeprefix("commitment:") for kind, ident in rows}
+
+    def issued_idea_actions(self, owner: str) -> set[str]:
+        """Read only action digests across prior cards. A dismissal still counts."""
+        rows = self._db.execute("""
+            SELECT json_extract(context, '$.idea.action_key') FROM generic_initiatives
+             WHERE type='grounded_offer' AND entity_id=? AND status != 'expired'
+                   AND json_valid(context)""", (owner,))
+        return {key for key, in rows if isinstance(key, str)}
 
     def existing_keys(self, keys: set[str]) -> set[str]:
         """Look up one bounded concern window without materializing task bodies."""

@@ -268,21 +268,24 @@ class Ideas:
             self.trigger(now)
         return {"retained": len(sources), "changed": changed}
 
-    def evidence(self, now):
+    def evidence(self, now, *, batch=None, connectors_only=False):
         sources = []
-        for source in self.sources():
+        for source in self.sources() if batch is None else ():
             if self.source_current(source, now):
                 value = self.open(source["private"])
                 sources.append({**source, **({"thread_version": self.thread_version(source)} if source["tool"] == "gmail_get" else {}),
                                 "text": dumps(value), "value": value})
         commitments = self.mind.commitments
-        if commitments is not None:
-            for item in commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=16)["commitments"]:
+        if commitments is not None and not connectors_only:
+            rows = batch.rows if batch is not None else commitments.list(
+                person_id=self.owner, status=["pending", "overdue"], limit=16)["commitments"]
+            for item in rows:
                 # Canonical commitment revisions are re-read on publication/read/Build.
                 sources.append({"key": "commitment:" + item["id"], "revision": digest(item),
                                 "tool": "commitment", "provider_id": item["id"], "action_id": item["id"],
                                 "account": "owner", "text": dumps(item), "value": item,
-                                "read_at": now.isoformat(), "due_at": item.get("due_at")})
+                                "read_at": now.isoformat(), "due_at": item.get("due_at"),
+                                **({"discovered": True} if batch is not None else {})})
         return sources[:64]
 
     def thread_version(self, source):
@@ -297,8 +300,18 @@ class Ideas:
         if source["tool"] == "commitment":
             if self.mind.commitments is None:
                 return False
-            rows = self.mind.commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=100)["commitments"]
-            return any(r["id"] == source["provider_id"] and digest(r) == source["revision"] for r in rows)
+            if not callable(getattr(self.mind.commitments, "get", None)):
+                # Older connectors expose only the filtered listing.
+                rows = self.mind.commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=100)["commitments"]
+                return any(r["id"] == source["provider_id"] and digest(r) == source["revision"] for r in rows)
+            row = self.mind.commitments.get(source["provider_id"])
+            if (not row or row.get("person_id") != self.owner or row.get("status") not in {"pending", "overdue"}
+                    or digest(row) != source["revision"]):
+                return False
+            if source.get("discovered") and fresh:
+                from .idea_discovery import eligibility
+                return eligibility(row, self.owner, now) is None and not self.store.covered_commitments({row["id"]})
+            return True
         read = instant(source.get("read_at"))
         if read is None or (fresh and not timedelta(0) <= now - read < timedelta(hours=24)):
             return False
@@ -329,7 +342,8 @@ class Ideas:
             return False
         try:
             current = current or self.source_current  # a caller may share one per-request memo
-            return all(current(s, now, fresh=not accepted) for s in self.open(idea["private"])["sources"])
+            return all(current(s, now, fresh=not accepted or bool(s.get("discovered") and row.status == "approved"))
+                       for s in self.open(idea["private"])["sources"])
         except Exception:
             return False
 
@@ -503,7 +517,10 @@ class Ideas:
         identities = {(s["account"], s.get("server", ""), s["action_id"]) for s in primary}
         if len(identities) != 1:
             raise ValueError("ambiguous_action_identity")
-        key = digest([self.owner, family, sorted(identities)])
+        # One discovered commitment is a single opportunity even if the model
+        # proposes two different work families for the very same evidence.
+        action = "discovery" if all(s.get("discovered") for s in chosen) else family
+        key = digest([self.owner, action, sorted(identities)])
         # A past commitment deadline leaves an open obligation actionable.
         # Connector-backed offers retain their existing deadline cutoff.
         expires = min([now + timedelta(hours=24)] + [d for s in chosen if (d := instant(s.get("due_at")))
@@ -580,7 +597,9 @@ class Ideas:
             parts[n % SYNTHESIS_CALLS] += group
         return parts
 
-    async def refresh(self, now, generation):
+    async def refresh(self, now, generation, *, batch=None):
+        from . import idea_discovery
+
         fingerprint = ""
         calls = 0
         published = []
@@ -615,7 +634,7 @@ class Ideas:
                 self.store.update(cost_row.id, cost_tokens=cost_tokens)
 
         try:
-            sources = self.evidence(now)
+            sources = self.evidence(now, batch=batch, connectors_only=batch is None and idea_discovery.enabled())
             bounded, used = [], 0
             for source in sources:
                 size = len(dumps(source["value"]).encode())
@@ -709,16 +728,24 @@ class Ideas:
                 failure = "partial"  # published what verified; the failed group retries after RETRY_AFTER
             meta = self.meta()
             failures = (int(meta.get("consecutive_failures", 0)) + 1 if failure not in (None, "cancelled") else 0)
-            if failure != "cancelled":
+            if failure != "cancelled" and batch is None:
                 meta["consecutive_failures"] = failures
             day = now.astimezone(self.mind.tz).date().isoformat()
             days = meta.get("calls_per_day", {})
             days[day] = days.get(day, 0) + calls
-            meta.update(calls_per_day=dict(sorted(days.items())[-32:]), last_refresh={"at": now.isoformat(),
-                "model_calls": calls, "cost_tokens": cost_tokens, "input_watermark": fingerprint, "published": len(published), "failure": failure,
-                "synthesis_failures": chunk_failures, "unparsed_replies": shapes, "finished_at": self.mind.clock().isoformat(), **retry, **usage})
-            if failure != "cancelled" and meta.get("generation", 0) == generation:
-                meta.pop("pending_at", None)
+            meta["calls_per_day"] = dict(sorted(days.items())[-32:])
+            report = {"at": now.isoformat(), "finished_at": self.mind.clock().isoformat(),
+                      "model_calls": calls, "cost_tokens": cost_tokens, "input_watermark": fingerprint,
+                      "published": len(published), "failure": failure, "synthesis_failures": chunk_failures,
+                      "unparsed_replies": shapes, **retry, **usage}
+            if batch is not None:
+                meta["last_discovery"] = {**report, **batch.counts}
+                if failure != "cancelled" and calls:
+                    idea_discovery.record(meta, batch, self.mind.clock(), success=failure is None)
+            else:
+                meta["last_refresh"] = report
+                if failure != "cancelled" and meta.get("generation", 0) == generation:
+                    meta.pop("pending_at", None)
             self.save_meta(meta)
         return published
 
@@ -755,9 +782,10 @@ class Ideas:
             await self.reconcile()
         if not schedule or not self.mind.enabled or not self.owner or self.job is not None:
             return
-        # Commitment revisions trigger the same debounced synthesis as Google.
+        from . import idea_discovery
+        incremental = idea_discovery.enabled()
         commitments = self.mind.commitments
-        if commitments is not None:
+        if commitments is not None and not incremental:
             listed = await asyncio.to_thread(commitments.list, person_id=self.owner, status=["pending", "overdue"],
                                              limit=16)
             watermark = digest(listed["commitments"])
@@ -781,6 +809,11 @@ class Ideas:
             pending = instant(meta.get("pending_at"))
         if pending is not None and now - pending >= timedelta(seconds=60):
             self.job = asyncio.create_task(self.refresh(now, meta.get("generation", 0)), name="mind-ideas-refresh")
+        elif incremental and commitments is not None and pending is None and self.mind.router is not None:
+            batch = await idea_discovery.discover(self, now, meta)
+            if batch is not None:
+                self.job = asyncio.create_task(self.refresh(now, meta.get("generation", 0), batch=batch),
+                                               name="mind-ideas-discovery")
 
     async def close(self):
         if self.job is not None:
