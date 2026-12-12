@@ -41,7 +41,7 @@ from colonymind.instinct import deliberate as typed_decisions
 
 from . import (ask_origin, audit, drives as drive_functions, gate as gate_functions, outreach as outreach_functions,
                reactions)
-from . import agenda
+from . import agenda, research_plan, research_review
 from .affect import SECTION_CHARS, Affect
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
@@ -1555,7 +1555,7 @@ class Mind:
         if self.router is None:
             return
         engine = self.instinct or instinct_core.shared()
-        for row in self.store.findings(["pending"], sorted(SHARED_FINDINGS)):
+        for row in self._pending_findings(now):
             finding = self._finding(row, now)
             if not outreach_functions.needs_decision(finding):
                 continue
@@ -1573,7 +1573,34 @@ class Mind:
         """Done research-shaped rows whose finding outreach has not settled (``result_metadata.outreach``), found
         by that state whatever their age (a finding set back to pending after days is found again)."""
         self._reconcile_digested(now)
-        return self.store.findings(["pending"], sorted(SHARED_FINDINGS))
+        return self._pending_findings(now)
+
+    def _research_conclusion(self, goal: Optional[StoredInitiative]) -> Optional[StoredInitiative]:
+        """Only a complete, still-supported sequence can nominate a conclusion for outreach."""
+        if goal is None or goal.outcome != "done" or goal.verdict in research_review.NEGATIVE:
+            return None
+        plan = (goal.context or {}).get("plan")
+        if not research_plan.sequential(plan):
+            return None
+        steps = self.goals.steps(goal)
+        if research_plan.satisfied(plan, steps):
+            final = steps[-1]
+            report = research_review.accepted(final)
+            if report and report.evidence and str(final.result or "").strip():
+                return final
+        return None
+
+    def _pending_findings(self, now: datetime) -> List[StoredInitiative]:
+        """Recheck corrections made after a goal closed, before spending a call or offering its report."""
+        pending = []
+        for row in self.store.findings(["pending"], sorted(SHARED_FINDINGS)):
+            if (row.context or {}).get("plan_kind") == research_plan.KIND:
+                final = self._research_conclusion(self.store.get(row.parent_goal_id)) if row.parent_goal_id else None
+                if final is None or final.id != row.id:
+                    self._mark_finding(row.id, "muted", now)
+                    continue
+            pending.append(row)
+        return pending
 
     def _reconcile_digested(self, now: datetime) -> None:
         """A finding a queued digest carries (``queued``) is ``listed`` once that digest was delivered, and
@@ -3093,6 +3120,15 @@ class Mind:
         digest that is never delivered hands it back to pending (``_reconcile_digested``), so it is never lost."""
         o = outreach_functions
         context = row.context if isinstance(row.context, dict) else {}
+        if context.get("plan_kind") == research_plan.KIND:
+            # Only the parent can nominate a conclusion. Earlier steps are working notes.
+            return
+        plan = context.get("plan")
+        if row.kind == "goal" and research_plan.sequential(plan):
+            final = self._research_conclusion(row)
+            if final:
+                self._mark_finding(final.id, "pending", now)
+            return
         if (outcome == "done" and row.type in SHARED_FINDINGS and str(row.result or "").strip()
                 and not context.get("reflector")):
             self._mark_finding(row.id, "pending", now)

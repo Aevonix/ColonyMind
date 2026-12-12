@@ -334,7 +334,10 @@ The design is in
    A bounded curiosity outline with unique short steps and a matching
    `steps_done` count is persisted as a sequence. Each step gets its own
    authority decision. A verified, nonempty `finding` is required to advance.
-   The next brief quotes up to three findings and their source IDs. A failed
+   The next brief quotes up to six findings with source references and open gaps.
+   Set `COLONYMIND_RESEARCH_REQUIRE_EVIDENCE=1` to require support for each step
+   of new sequences. Only a completed sequence's final, sourced report enters
+   the normal outreach decision. See [research review](RESEARCH-REVIEW.md). A failed
    check stops the sequence. A late correction blocks unstarted dependent
    work at dispatch. Other proposals keep per-step deliberation.
    Each tick raises the next step as a task with kanban `goal_mode`; the goal
@@ -348,7 +351,7 @@ The design is in
    every level unless a standing grant covers it, and each tool call a
    worker makes is classified again when it runs. A strategy-switch question (Feelings) turns an `act` into an
    `ask` and never turns anything into an `act`. A grounded idea
-   ([Grounded Ideas](grounded-ideas.md)) is decided by the same table: its
+   ([Grounded Ideas](grounded-ideas.md), [incremental discovery](idea-discovery.md)) is decided by the same table: its
    recipient is the owner, so at a level that lets owner work act it starts
    as a task by itself, and at any other level or verdict it stays a passive
    card that only the owner's Build starts. The intention is one row of
