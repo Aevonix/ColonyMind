@@ -108,3 +108,39 @@ An optional `COLONYMIND_PROJECT_ROLE=planning` selects the router's planning rol
 and their display text repairs. The default keeps the normal deliberation route. Ordinary commitments,
 connector work and execution of accepted plans retain their existing routes. The same source, deadline,
 authorization and withdrawal checks apply on either route.
+
+## One private deliverable after a plan
+
+With incremental discovery and project ownership enabled, set
+`COLONYMIND_PROJECT_EXECUTION=1` to let a trusted worker prepare one useful
+deliverable from the evidence on a newly issued joint project card. The
+default is off. Earlier cards, single commitments, connector offers and
+owner-started builds do not enter this path.
+
+The worker may end its plan with a line such as `next_private: checklist S1`
+when its result cites S1 and the excerpts suffice to do that work.
+The only selections are a checklist, comparison, unsent draft or test plan.
+If a decision, new evidence or an outside action is needed, the worker
+leaves out this line. No plan prose is interpolated as an instruction.
+
+A later scheduled tick may queue one `project_execution` task. The existing
+authority, task capacity, token and time budgets still apply. An exhausted
+budget can wait within the original card's deadline. The task has a stable
+key per plan. Corrections, changed source revisions, a worker toolset change,
+loss of trust, expiry or disabling the feature can invalidate waiting work.
+The worker receives only the selected template and the sealed excerpts with
+their deadlines. No new messages, commitment closures or external effects
+are authorized.
+
+Before accepting a completed task the sidecar rechecks the original sources
+and requires a separate bound worker receipt, the requested deliverable
+fields and a distinct exact quote for every commitment.
+`result_metadata.project_execution.assessment` records the check. The
+`supported` outcome verifies these properties only. A faulty analysis can
+still cite real evidence. A rejected completion has no artifact on the card.
+A supported deliverable stays sealed and is shown through the original
+owner card while its sources and ratings remain current. It creates no
+further tasks and contributes no artifact text to general recall.
+
+Run `python -m pytest tests/test_project_execution.py tests/test_project_ideas.py`
+from the sidecar directory to exercise the worker, receipt and withdrawal paths.

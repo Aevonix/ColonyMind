@@ -48,7 +48,7 @@ def build_brief(payload, selected, execution_id):
                    "Any such effect requires a separate concrete owner review."})
 
 
-def task_brief(payload):
+def task_brief(payload, *, offer=False):
     """The board task of an idea the mind started by itself (``Ideas.start``): the family's template deliverables,
     the report line its done-check reads, and the verified quotes as untrusted data. It names no connector read: the
     task works from the quotes with the worker's own read tools."""
@@ -57,7 +57,11 @@ def task_brief(payload):
     if any(item["id"] == "draft" and item.get("isSelected") for item in payload["items"]):
         lines.append(f"{optional}. Deliver: {optional_result}")
     evidence = [quote["quote"] for quote in payload.get("quotes", [])]
-    if payload.get("project"):
+    if payload.get("project") and offer:
+        from . import project_execution
+        evidence = project_execution.evidence(payload)
+        lines.append(project_execution.PLAN_HINT)
+    elif payload.get("project"):
         deadlines = {s["key"]: s.get("due_at") for s in payload["sources"]}
         evidence = [{"excerpt": q["quote"], "deadline": deadlines[q["sourceId"]]} for q in payload["quotes"]]
     lines += ["", "Start your completion summary with a line of this form:",

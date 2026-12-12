@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
-from . import research_plan, research_replication, research_review
+from . import project_execution, research_plan, research_replication, research_review
 from .answers import EXPLICIT, PATHS as ANSWER_PATHS
 from .rank import CHECK_IN_TYPES, OUTREACH_ANSWER, OUTREACH_TOPIC, OUTREACH_TYPES
 
@@ -379,6 +379,11 @@ class Outcomes:
             updates["hermes_ref"] = hermes_ref
             updates["hermes_kind"] = row.hermes_kind if row.hermes_kind not in {None, "none"} else \
                 ("message" if row.kind == "message" else "kanban")
+        if row.hermes_ref and project_execution.protected(row):
+            if updates and by == "body" and row.outcome not in TERMINAL_OUTCOMES:
+                logger.warning("ignored mismatched project receipt for %s", row.id)
+                return row
+            updates.clear()
         if row.outcome in TERMINAL_OUTCOMES:
             # Once an independent check has used a worker receipt, a replay cannot replace it.
             if updates and not (row.context or {}).get(research_replication.ROLE):
@@ -429,7 +434,15 @@ class Outcomes:
         context = row.context if isinstance(row.context, dict) else {}
         review = None
         worker_summary = summary
-        if row.parent_goal_id and context.get("plan_kind") == research_plan.KIND:
+        project_check = None
+        if row.type == project_execution.TYPE:
+            project_check = {"assessment": "incomplete"}
+            if outcome == "done":
+                project_check = project_execution.review(getattr(self.store, "_ideas", None), row, summary,
+                                                        updates.get("hermes_ref", row.hermes_ref), now)
+                summary, result = f"Private project deliverable: {project_check['assessment']}", None
+            check_result = project_check["assessment"] == "supported"
+        elif row.parent_goal_id and context.get("plan_kind") == research_plan.KIND:
             parsed = research_review.read(summary, result, context=context)
             assessment = "incomplete"
             if outcome == "done":
@@ -473,6 +486,8 @@ class Outcomes:
         status = {"done": "done", "failed": "failed", "expired": "expired", "denied": "cancelled",
                   "cancelled": "cancelled", "uncertain": "uncertain"}[outcome]
         metadata = dict(row.result_metadata or {})
+        if project_check:
+            metadata[project_execution.TYPE] = project_check
         if review is not None:
             metadata["research_review"] = review
             if (context.get(research_replication.ROLE) == research_replication.PRIMARY

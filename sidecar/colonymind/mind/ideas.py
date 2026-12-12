@@ -17,6 +17,7 @@ import re
 from typing import Any
 
 from colonymind.mind.rank import Candidate, rank
+from . import project_execution
 from .ideas_copy import PROMPT, RETRY_PROMPT, fallback_copy, named, validate_copy
 from .ideas_presentation import BUILD_STATUS, KINDS, presentation
 
@@ -407,7 +408,8 @@ class Ideas:
                 **({k: execution[k] for k in ("executionId", "taskId") if k in execution} if execution.get("taskId") else {}),
                 **({"result": self.open(execution["result_ref"])} if execution.get("result_ref") else {}),
                 # A started idea's result is what its task reported.
-                **({"result": {"packet": row.result}} if started(row) and row.status == "done" and row.result else {})}
+                **({"result": {"packet": project_execution.packet(self, row)}}
+                   if started(row) and row.status == "done" and row.result else {})}
 
     def start(self, row, now):
         """Decide a passive card by the mind's authority (``Authority.decide``, on the worker's toolsets): work the
@@ -439,13 +441,23 @@ class Ideas:
         """The body of a started idea's board task; None while its sources are not current (nothing is handed out)."""
         from .ideas_build import task_brief
         try:
-            return task_brief(self.open(row.context["idea"]["private"])) if self.valid(row) else None
+            if row.type == project_execution.TYPE:
+                return project_execution.brief(self, row, self.mind.clock())
+            if not self.valid(row):
+                return None
+            offer = project_execution.protected(row) and project_execution.enabled()
+            return task_brief(self.open(row.context["idea"]["private"]), offer=offer)
         except Exception:
             return None
+
+    def project_current(self, row):
+        return project_execution.current(self, row, self.mind.clock())
 
     def lineage(self, row):
         """The ledger sources a started idea's memory entries are bound to, so erasing one erases them: () for any
         other row, None once the idea's sources are no longer current."""
+        if row.type == project_execution.TYPE:
+            return None  # Private artifacts are retrieved on the current card, never via stale recall.
         if not started(row):
             return ()
         try:
@@ -597,6 +609,8 @@ class Ideas:
                 if self.store.issued_idea_actions(self.owner).intersection(actions):
                     continue
                 coverage.update(covered_actions=actions, project_key=payload["project"])
+                if project_execution.enabled() and getattr(self.mind, "level", None) == "trusted":
+                    coverage[project_execution.TYPE] = project_execution.VERSION
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]
             for row in previous:
                 if row.status == "proposed" and not self.valid(row, now=now):
@@ -810,11 +824,14 @@ class Ideas:
                 pass
             self.job = None
         retired = False
-        busy_projects = set()
+        busy_projects, plans = set(), []
         for row in self.rows():
             project = row.context["idea"].get("project_key")
             if project and row.status in {"proposed", "approved", "dispatched", "acknowledged"}:
                 busy_projects.add(project)
+            if (project and row.status == "done" and project_execution.protected(row)
+                    and row.expires_at and row.expires_at > now):
+                plans.append(row)
             if row.status == "proposed":
                 if row.context["idea"].get("copy") != COPY_VERSION:
                     self.store.transition(row.id, "expired", action="idea_copy_retired", at=now)
@@ -831,6 +848,16 @@ class Ideas:
                 # A started idea the board has not taken yet lapses with its sources, as a passive card does.
                 self.mind.outcomes.record(row.id, status="expired", summary="the idea's sources are no longer current",
                                           by="mind", implicit_verdict=False)
+        if plans and schedule and project_execution.enabled():
+            for task in self.store.intentions(types=[project_execution.TYPE], recipient=self.owner,
+                                              status=["approved", "dispatched"], limit=500):
+                active = (task.context or {}).get(project_execution.TYPE) or {}
+                if active.get("project"):
+                    busy_projects.add(active["project"])
+            try:
+                project_execution.advance(self, plans, now, busy_projects)
+            except Exception as error:
+                logger.warning("project follow-through held (%s)", type(error).__name__)
         if retired:
             self.trigger(now)
         if self.queue is not None:
