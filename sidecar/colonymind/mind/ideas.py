@@ -65,6 +65,11 @@ def digest(value):
     return hashlib.sha256(dumps(value).encode()).hexdigest()
 
 
+def _discovery_key(owner, commitment_id):
+    """Stable across work families and switches between discovery modes."""
+    return digest([owner, "discovery", [("owner", "", commitment_id)]])
+
+
 class AnswerUnavailable(ValueError):
     """No JSON answer in a reply; ``shape`` describes the reply without any of its text."""
 
@@ -279,7 +284,12 @@ class Ideas:
         if commitments is not None and not connectors_only:
             rows = batch.rows if batch is not None else commitments.list(
                 person_id=self.owner, status=["pending", "overdue"], limit=16)["commitments"]
+            # A rollback to classic must respect cards already issued by discovery,
+            # including dismissals. Keep those actions out of synthesis entirely.
+            issued = self.store.issued_idea_actions(self.owner) if batch is None and rows else ()
             for item in rows:
+                if issued and _discovery_key(self.owner, item["id"]) in issued:
+                    continue
                 # Canonical commitment revisions are re-read on publication/read/Build.
                 sources.append({"key": "commitment:" + item["id"], "revision": digest(item),
                                 "tool": "commitment", "provider_id": item["id"], "action_id": item["id"],
@@ -303,10 +313,12 @@ class Ideas:
             if not callable(getattr(self.mind.commitments, "get", None)):
                 # Older connectors expose only the filtered listing.
                 rows = self.mind.commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=100)["commitments"]
-                return any(r["id"] == source["provider_id"] and digest(r) == source["revision"] for r in rows)
-            row = self.mind.commitments.get(source["provider_id"])
-            if (not row or row.get("person_id") != self.owner or row.get("status") not in {"pending", "overdue"}
-                    or digest(row) != source["revision"]):
+                row = next((r for r in rows if r["id"] == source["provider_id"]), None)
+            else:
+                row = self.mind.commitments.get(source["provider_id"])
+                if not row or row.get("person_id") != self.owner or row.get("status") not in {"pending", "overdue"}:
+                    return False
+            if not row or digest(row) != source["revision"]:
                 return False
             if source.get("discovered") and fresh:
                 from .idea_discovery import eligibility
@@ -342,8 +354,15 @@ class Ideas:
             return False
         try:
             current = current or self.source_current  # a caller may share one per-request memo
+            sources = self.open(idea["private"])["sources"]
+            # Apply current discovery rules to waiting classic commitment cards.
+            # Leave accepted receipts and mixed connector evidence unchanged.
+            if row.status in {"proposed", "approved"} and all(s["tool"] == "commitment" for s in sources):
+                from .idea_discovery import enabled
+                if enabled():
+                    sources = [{**s, "discovered": True} for s in sources]
             return all(current(s, now, fresh=not accepted or bool(s.get("discovered") and row.status == "approved"))
-                       for s in self.open(idea["private"])["sources"])
+                       for s in sources)
         except Exception:
             return False
 
@@ -519,8 +538,8 @@ class Ideas:
             raise ValueError("ambiguous_action_identity")
         # One discovered commitment is a single opportunity even if the model
         # proposes two different work families for the very same evidence.
-        action = "discovery" if all(s.get("discovered") for s in chosen) else family
-        key = digest([self.owner, action, sorted(identities)])
+        key = (_discovery_key(self.owner, primary[0]["action_id"]) if all(s.get("discovered") for s in chosen)
+               else digest([self.owner, family, sorted(identities)]))
         # A past commitment deadline leaves an open obligation actionable.
         # Connector-backed offers retain their existing deadline cutoff.
         expires = min([now + timedelta(hours=24)] + [d for s in chosen if (d := instant(s.get("due_at")))

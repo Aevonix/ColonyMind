@@ -262,6 +262,45 @@ async def test_migration_skips_already_reviewed_commitments_once(env, commitment
     assert inputs(env) == [fresh["id"]]
 
 
+@pytest.mark.parametrize("status", ["proposed", "approved", "dispatched"])
+async def test_enabling_discovery_rechecks_pending_classic_cards_only(env, commitments, monkeypatch, status):
+    monkeypatch.setenv("COLONYMIND_IDEA_DISCOVERY", "classic")
+    source = add(env, commitments)
+    await advance(env, 2)
+    await advance(env, 2)
+    card, = env.ideas.catalog()
+    if status != "proposed":
+        card = env.store.update(card.id, status=status, decision="act")
+    prior(env, source["id"])
+    assert env.ideas.valid(card)
+    monkeypatch.setenv("COLONYMIND_IDEA_DISCOVERY", "incremental")
+    restart(env)
+    if status == "dispatched":
+        assert env.ideas.valid(card)
+    elif status == "approved":
+        assert env.ideas.brief(card) is None
+    else:
+        await advance(env)
+        assert env.store.get(card.id).status == "expired"
+    assert env.model.calls == 1
+
+
+@pytest.mark.parametrize("status", ["cancelled", "done"])
+async def test_rollback_skips_discovery_history_without_losing_new_work(env, commitments, monkeypatch, status):
+    source = add(env, commitments)
+    await advance(env, 1)
+    card, = env.ideas.catalog()
+    env.store.update(card.id, status=status)
+    commitments.update(source["id"], description="Review consent form")
+    fresh = add(env, commitments, "Review insurance renewal")
+    monkeypatch.setenv("COLONYMIND_IDEA_DISCOVERY", "classic")
+    restart(env)
+    await advance(env, 2)
+    await advance(env, 2)
+    assert inputs(env) == [fresh["id"]]
+    assert len(env.ideas.rows()) == 2 and env.store.get(card.id).status == status
+
+
 async def test_recheck_budget_without_consuming_opportunity(env, commitments):
     from types import SimpleNamespace
 
