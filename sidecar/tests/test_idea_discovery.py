@@ -329,3 +329,18 @@ async def test_connector_trigger_during_scan_is_preserved(env, commitments, monk
     monkeypatch.setattr(asyncio, "to_thread", interleave)
     await advance(env, 3)
     assert env.model.calls == 0 and original().get("pending_at")
+
+
+def test_joint_action_covers_each_member_only_for_its_owner(env):
+    def card(ident, recipient, status):
+        env.store.create_intention(
+            kind="task", type="grounded_offer", title="Owner packet", drive="duty", cls="owner",
+            decision="ask", decision_reason="offered", status=status, dedup_key=ident,
+            recipient=recipient, created_at=env.clock[0],
+            context={"idea": {"action_key": ident, "covered_actions": [ident + "-first", ident + "-second"]}})
+
+    owner = env.mind.owner_id
+    card("one", owner, "cancelled")
+    card("two", owner, "expired")
+    card("other", "different-owner", "done")
+    assert env.store.issued_idea_actions(owner) == {"one", "one-first", "one-second"}

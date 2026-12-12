@@ -619,12 +619,21 @@ class InitiativeStore:
         return {ident if kind == "commitment" else ident.removeprefix("commitment:") for kind, ident in rows}
 
     def issued_idea_actions(self, owner: str) -> set[str]:
-        """Read only action digests across prior cards. A dismissal still counts."""
+        """Include each constituent of a joint action. A dismissal still counts."""
         rows = self._db.execute("""
-            SELECT json_extract(context, '$.idea.action_key') FROM generic_initiatives
+            SELECT json_extract(context, '$.idea.action_key'),
+                   CASE WHEN json_type(context, '$.idea.covered_actions')='array'
+                        THEN json_extract(context, '$.idea.covered_actions') END
+              FROM generic_initiatives
              WHERE type='grounded_offer' AND entity_id=? AND status != 'expired'
                    AND json_valid(context)""", (owner,))
-        return {key for key, in rows if isinstance(key, str)}
+        keys = set()
+        for key, aliases in rows:
+            if isinstance(key, str):
+                keys.add(key)
+            if aliases:
+                keys.update(alias for alias in json.loads(aliases) if isinstance(alias, str))
+        return keys
 
     def existing_keys(self, keys: set[str]) -> set[str]:
         """Look up one bounded concern window without materializing task bodies."""
