@@ -71,6 +71,7 @@ def _match_key(fn, query, documents):
 class _Flight:
     task: asyncio.Task
     key: tuple | None
+    cost: int = 0
     waiters: int = 1
     shared: bool = False
 
@@ -97,8 +98,9 @@ def hold_limit_s() -> float:
 class RerankGate:
     """Share capacity between recall and the judge, retaining each caller's deadline."""
 
-    def __init__(self, capacity: int = 1) -> None:
+    def __init__(self, capacity: int = 1, cost_budget: int = 0) -> None:
         self.capacity = capacity if type(capacity) is int and capacity > 0 else 1
+        self.cost_budget = cost_budget if self.capacity > 1 and type(cost_budget) is int and cost_budget > 0 else 0
         self._flights: dict[asyncio.Task, _Flight] = {}
         self._lock = threading.Lock()
 
@@ -119,7 +121,7 @@ class RerankGate:
         flight, _ = self.acquire(call, None)
         return flight.task if flight else None
 
-    def acquire(self, call, key) -> tuple[_Flight | None, bool]:
+    def acquire(self, call, key, *, cost: int = 0) -> tuple[_Flight | None, bool]:
         """Join an exact match first, including when the provider is full."""
         with self._lock:
             self._prune()
@@ -132,8 +134,15 @@ class RerankGate:
                         return current, True
             if len(self._flights) >= self.capacity:
                 return None, False
+            if self.cost_budget:
+                # An unpriced or oversized call can still run alone. Duplicates
+                # joined above consume no extra server work.
+                if type(cost) is not int or cost <= 0:
+                    cost = self.cost_budget
+                if self._flights and cost + sum(f.cost for f in self._flights.values()) > self.cost_budget:
+                    return None, False
             task = asyncio.ensure_future(self._held(call))
-            self._flights[task] = flight = _Flight(task, key)
+            self._flights[task] = flight = _Flight(task, key, cost)
         task.add_done_callback(self._released)
         return flight, False
 
@@ -178,19 +187,23 @@ _UNWEAKABLE: dict[int, RerankGate] = {}
 _REGISTRY = threading.Lock()
 
 
+def _owner(rerank_fn):
+    owner = getattr(rerank_fn, "__self__", None)
+    return owner if owner is not None else rerank_fn
+
+
 def gate_for(rerank_fn) -> RerankGate:
     """The gate of the reranker behind ``rerank_fn`` (a bound method's object, else the function itself)."""
-    owner = getattr(rerank_fn, "__self__", None)
-    if owner is None:
-        owner = rerank_fn
+    owner = _owner(rerank_fn)
     capacity = getattr(owner, "rerank_capacity", 1)
+    budget = getattr(owner, "rerank_cost_budget", 0)
     with _REGISTRY:
         try:
             gate = _GATES.get(owner)
             if gate is None:
-                gate = _GATES[owner] = RerankGate(capacity)
+                gate = _GATES[owner] = RerankGate(capacity, budget)
         except TypeError:  # not weakly referenceable
-            gate = _UNWEAKABLE.setdefault(id(owner), RerankGate(capacity))
+            gate = _UNWEAKABLE.setdefault(id(owner), RerankGate(capacity, budget))
         return gate
 
 
@@ -212,8 +225,15 @@ async def rerank_once(rerank_fn, query: str, documents: list, *, timeout_s: floa
     gate = gate_for(rerank_fn)
     key = _match_key(rerank_fn, query, documents) if hold else None
     # Snapshot the same ordered batch used for matching before the first await.
-    batch = list(documents) if key is not None else documents
-    flight, shared = gate.acquire(lambda: rerank_fn(query, batch, top_k=len(batch)), key)
+    batch = list(documents) if key is not None or gate.cost_budget else documents
+    cost = 0
+    if gate.cost_budget:
+        # Estimate outside the lock. Keep only an integer on the gate. A
+        # bound cost method in the registry would keep its provider alive.
+        estimate = getattr(_owner(rerank_fn), "rerank_cost", None)
+        if callable(estimate):
+            cost = estimate(query, batch)
+    flight, shared = gate.acquire(lambda: rerank_fn(query, batch, top_k=len(batch)), key, cost=cost)
     if flight is None:
         raise RerankBusy("the reranker is still answering an earlier call")
     task = flight.task

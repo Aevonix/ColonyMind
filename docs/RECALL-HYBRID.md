@@ -632,6 +632,23 @@ starting the sidecar. Local models retain one slot. Run representative
 concurrent sessions and check answer retention, busy fallbacks, timeouts and
 tail latency before raising the limit. Every sidecar process has its own gate.
 
+For a remote provider with more than one slot, optionally set
+`COLONYMIND_REMOTE_RERANK_INPUT_BUDGET_BYTES` to a positive integer. Each
+active request counts the UTF-8 length of the formatted query once per
+document plus the formatted documents. A long query can dominate even when
+the documents are short. This estimates cross-encoder work. Calibrate it
+against real deadlines and representative languages, including long queries.
+The judge shares this budget with recall. Both the slot count and the
+combined cost must fit to start another call. A request exceeding the budget
+can still start by itself. No input is truncated. If unset, only the slot
+limit applies. An invalid explicit budget restores single-flight operation.
+The serial and local paths skip cost estimation.
+
+Admission is immediate in arrival order, without a queue or reservation for
+larger requests. Sustained traffic can cause repeated busy fallbacks. Track
+these separately from timeouts. An abandoned recall retains its cost while
+held. A matching recall joining the same flight adds no cost.
+
 An identical recall can join an active request only within the same audience,
 session, group and source watermark. Other requests use separate slots. If no
 slot is free they fall back immediately. A recall that stops waiting holds

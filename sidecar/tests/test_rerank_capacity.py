@@ -86,3 +86,116 @@ async def test_cancelled_judge_frees_only_its_slot_and_abandoned_recall_stays_he
         await replacement
         await gate.idle()
     assert not gate.busy()
+
+
+def remote_provider(monkeypatch, slots="3", budget="24"):
+    monkeypatch.setenv("COLONYMIND_REMOTE_RERANK_CONCURRENCY", slots)
+    name = "COLONYMIND_REMOTE_RERANK_INPUT_BUDGET_BYTES"
+    if budget is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, budget)
+    return OpenAIAPIRerankerProvider("fixture")
+
+
+@pytest.mark.parametrize("budget", ["", "0", "-5", "bad"])
+def test_invalid_explicit_cost_budget_defaults_to_one_slot(monkeypatch, budget):
+    provider = remote_provider(monkeypatch, budget=budget)
+    assert gate_for(provider.rerank).capacity == 1
+
+
+@pytest.mark.parametrize("style", ["", "qwen3"])
+def test_remote_cost_prices_formatted_query_per_document_and_utf8(monkeypatch, style):
+    from colonymind.vector.reranker import format_qwen3_rerank
+
+    provider = remote_provider(monkeypatch)
+    provider.configure("unused", "", style)
+    query, documents = "é", ["α", "🐈", "a"]
+    wire, rows = format_qwen3_rerank(query, documents) if style else (query, documents)
+    expected = sum(len((wire + doc).encode("utf-8")) for doc in rows)
+    assert provider.rerank_cost(query, documents) == expected
+    assert gate_for(CPURerankerProvider("fixture").rerank).cost_budget == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slots,budget", [("1", "24"), ("3", None)])
+async def test_serial_and_unpriced_paths_bypass_estimation(monkeypatch, slots, budget):
+    provider = remote_provider(monkeypatch, slots=slots, budget=budget)
+    provider.rerank_cost = lambda *_: pytest.fail("unnecessary cost estimation")
+    for hold in (False, True):
+        assert await rerank_once(provider.rerank, "query", [], timeout_s=1, hold=hold) == ([], False)
+
+
+class Measured(Parallel):
+    rerank_capacity = 3
+    rerank_cost_budget = 24
+
+    @staticmethod
+    def rerank_cost(query, documents):
+        return sum(len(query) + len(doc) for doc in documents)
+
+
+@pytest.mark.asyncio
+async def test_total_cost_includes_judge_and_releases_only_its_share():
+    server = Measured()
+    # A normal submission costs eight. A judge with two pairs fits exactly.
+    recall = asyncio.create_task(submit(server, "one"))
+    await asyncio.wait_for(server.called.get(), 2)
+    judge = asyncio.create_task(rerank_once(server.rank, "query", ["doc", "doc"], timeout_s=3, hold=False))
+    try:
+        await asyncio.wait_for(server.called.get(), 2)
+        with pytest.raises(RerankBusy):
+            await submit(server, "two")
+        judge.cancel()
+        await asyncio.gather(judge, return_exceptions=True)
+        with pytest.raises(RerankBusy):
+            await rerank_once(server.rank, "query", ["doc", "longer"], timeout_s=3, hold=False)
+        assert server.called.empty()
+        replacement = asyncio.create_task(submit(server, "two"))
+        await asyncio.wait_for(server.called.get(), 2)
+    finally:
+        server.release.set()
+        await asyncio.gather(recall, judge, return_exceptions=True)
+    await replacement
+    assert not gate_for(server.rank).busy()
+
+
+@pytest.mark.asyncio
+async def test_oversized_call_runs_alone_and_joins_even_when_over_budget():
+    server = Measured()
+    server.rerank_cost_budget = 7
+    joined = asyncio.Event()
+    recall = asyncio.create_task(submit(server, "one"))
+    await asyncio.wait_for(server.called.get(), 2)
+    duplicate = asyncio.create_task(submit(server, "one", joined=joined.set))
+    try:
+        await asyncio.wait_for(joined.wait(), 2)
+        with pytest.raises(RerankBusy):
+            await rerank_once(server.rank, "q", ["x"], timeout_s=3, hold=False)
+        with pytest.raises(RerankBusy):
+            await submit(server, "two")
+        assert server.called.empty()
+        recall.cancel()
+        duplicate.cancel()
+        await asyncio.gather(recall, duplicate, return_exceptions=True)
+        with pytest.raises(RerankBusy):
+            await submit(server, "one")
+    finally:
+        server.release.set()
+        await gate_for(server.rank).idle()
+    # A judge-only provider can run the same input alone once the gate clears.
+    await submit(server, "one", hold=False)
+
+
+@pytest.mark.asyncio
+async def test_unpriced_call_with_configured_budget_runs_exclusively():
+    server = Measured()
+    server.rerank_cost = None
+    first = asyncio.create_task(submit(server, "one"))
+    try:
+        await asyncio.wait_for(server.called.get(), 2)
+        with pytest.raises(RerankBusy):
+            await submit(server, "two")
+    finally:
+        server.release.set()
+        await first
