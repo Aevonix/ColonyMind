@@ -62,7 +62,8 @@ def from_proposal(candidate, proposal, tasks, check, *, max_tasks=None):
         goal = proposal.get("goal")
         question = goal.get("description") if isinstance(goal, dict) else ""
         if not isinstance(question, str) or not question.strip():
-            question = steps[-1]
+            topic = getattr(candidate, "topic", "") or ""
+            question = f"{topic[:600]} {steps[-1]}".strip()
         result = replication.extend(plan, question.strip()[:1000], max_tasks if max_tasks is not None else tasks)
     else:
         result = {"plan": plan}

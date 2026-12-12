@@ -94,7 +94,14 @@ def read(summary, result, *, context=None):
         evidence = ", ".join(s for s in map(_value, sources) if _normalized(s) not in invalid)
         # An explicit admission of missing support is different from a harmless "gap: none".
         missing = _normalized(gap) in NO_SUPPORT
-        return Report(finding, evidence, gap if missing else _value(gap), missing or not evidence)
+        reported_gap = gap if missing else _value(gap)
+        if (context or {}).get(replication.ROLE) in {replication.PRIMARY, replication.CHECK} and "gap" in fields:
+            # A placeholder or explicit uncertainty must not be read as "none".
+            if _normalized(gap) not in {"none", "n a", "no", "no gap", "no gaps"}:
+                reported_gap = reported_gap or "unspecified gap"
+            else:
+                reported_gap = ""
+        return Report(finding, evidence, reported_gap, missing or not evidence)
     if isinstance(raw, list):
         raw = ", ".join(filter(None, map(_value, raw[:4])))
     evidence = _value(raw)
@@ -113,12 +120,18 @@ def accepted(row):
 
 def assessment(row, report, earlier, receipt):
     """The independent check consumes original task rows, never the worker's own grade."""
-    initial = report.assess(earlier)
-    if (row.context or {}).get(replication.ROLE) != replication.CHECK or initial not in {"source_supplied", "repeated"}:
-        return initial
-    if row.hermes_ref and receipt != row.hermes_ref:
+    role = (row.context or {}).get(replication.ROLE)
+    if role and row.hermes_ref and receipt != row.hermes_ref:
         return "same_run"
-    return replication.compare(earlier, accepted(earlier[-1]) if earlier else None, report, receipt)
+    if role != replication.CHECK:
+        return report.assess(earlier)
+    if not report.usable:
+        return report.assess(())
+    reports = [accepted(step) for step in earlier]
+    if not reports or not all(reports):
+        return "prerequisite_lost"
+    return replication.compare(earlier, reports[-1], report, receipt,
+                               prior_evidence=(entry.evidence for entry in reports[:-1]))
 
 
 def checkpoint(plan, steps):
@@ -166,7 +179,8 @@ def checkpoint(plan, steps):
             cited.append(row.id)
         if report.gap:
             gaps.append(row.id)
-    if tagged and review.get("stopped") and review["replication"] in {"pending", "prerequisite_lost"}:
+    if tagged and review.get("stopped") and review["replication"] in {
+            "pending", "prerequisite_lost", "corroborated", "provisional"}:
         review["replication"] = "invalidated"
     return review
 

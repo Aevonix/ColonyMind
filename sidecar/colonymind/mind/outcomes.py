@@ -380,7 +380,8 @@ class Outcomes:
             updates["hermes_kind"] = row.hermes_kind if row.hermes_kind not in {None, "none"} else \
                 ("message" if row.kind == "message" else "kanban")
         if row.outcome in TERMINAL_OUTCOMES:
-            if updates:
+            # Once an independent check has used a worker receipt, a replay cannot replace it.
+            if updates and not (row.context or {}).get(research_replication.ROLE):
                 self.store.update(intention_id, **updates)
             return self.store.get(intention_id)
         if by == "body" and not handed_to_body(row):
@@ -427,6 +428,7 @@ class Outcomes:
                                       summary=summary, result=result) if row.success_check else None
         context = row.context if isinstance(row.context, dict) else {}
         review = None
+        worker_summary = summary
         if row.parent_goal_id and context.get("plan_kind") == research_plan.KIND:
             parsed = research_review.read(summary, result, context=context)
             assessment = "incomplete"
@@ -436,6 +438,10 @@ class Outcomes:
                 assessment = research_review.assessment(row, parsed, previous, receipt)
             review = {"assessment": assessment, "gap": bool(parsed.gap)}
             check_result = assessment in {"source_supplied", "report_only", research_replication.CORROBORATED}
+            if check_result and context.get(research_replication.ROLE) == research_replication.PRIMARY:
+                # Outreach reads the text. Show only the fields that the check actually compared.
+                summary = (f"finding: {parsed.finding}\nevidence: {parsed.evidence}\n"
+                           f"gap: {parsed.gap or 'none'}")
         elif (row.kind == "goal" and by == "mind" and outcome in {"done", "expired"}
               and research_plan.sequential(context.get("plan"))):
             review = research_review.checkpoint(context["plan"], self.store.goal_steps(row.id))
@@ -469,6 +475,9 @@ class Outcomes:
         metadata = dict(row.result_metadata or {})
         if review is not None:
             metadata["research_review"] = review
+            if (context.get(research_replication.ROLE) == research_replication.PRIMARY
+                    and worker_summary and worker_summary != summary):
+                metadata["worker_summary"] = worker_summary
         if result is not None:
             metadata["result"] = result   # the structured report; a parent goal's check reads it too
         if check_result is not None:

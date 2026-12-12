@@ -15,7 +15,7 @@ PRIMARY = "finding: 1913-05-17.\nevidence: https://deeds.example/files/47 | Volu
 SECOND = {"finding": "**1913-05-17**", "evidence": "Index 14 | Leaf 8", "gap": "none"}
 
 
-async def first_two(fx, monkeypatch, *, limit=4):
+async def first_two(fx, monkeypatch, *, limit=4, structured=False):
     monkeypatch.setenv(POLICY, "1")
     fx.mind.policy.budgets.goal_tasks = limit
     proposal = {**PROPOSAL, "goal": {"description": QUESTION, "tasks": 2}}
@@ -38,7 +38,12 @@ async def first_two(fx, monkeypatch, *, limit=4):
             assert QUESTION in task["body"] and "Bookshelf 45" in task["body"]
         receipt = f"kanban:research-{index}"
         fx.mind.bound(task["id"], receipt)
-        row = fx.mind.outcomes.record(task["id"], status="done", hermes_ref=receipt, summary=summary)
+        if index and structured:
+            result = dict(line.split(": ", 1) for line in summary.splitlines())
+            summary = "An irrelevant worker summary."
+        else:
+            result = None
+        row = fx.mind.outcomes.record(task["id"], status="done", hermes_ref=receipt, summary=summary, result=result)
         assert row.outcome == "done"
     return goal, row
 
@@ -80,10 +85,32 @@ async def test_independent_answer_survives_restart_and_a_late_correction_wins(fx
     assert fx.store.get(goal.id).result_metadata["research_review"] == review
 
 
+async def test_only_checked_primary_fields_are_eligible_for_outreach(fx, monkeypatch):
+    goal, claim = await first_two(fx, monkeypatch, structured=True)
+    verifier = await replicate(fx, goal)
+    fx.mind.faculties["outreach"] = True
+    row = fx.mind.outcomes.record(verifier, status="done", result=SECOND)
+    assert row.outcome == "done"
+    fx.mind._tend_goals(fx.mind.clock())
+    primary, = fx.mind._pending_findings(fx.mind.clock())
+    assert primary.id == claim.id and primary.result == PRIMARY
+    assert primary.result_metadata["worker_summary"] == "An irrelevant worker summary."
+    replay = fx.mind.outcomes.record(verifier, status="done", hermes_ref="kanban:replayed")
+    assert replay.hermes_ref == row.hermes_ref
+    fx.mind.outcomes.rate(verifier, "wrong")
+    assert not fx.mind._pending_findings(fx.mind.clock())
+
+
 @pytest.mark.parametrize(("change", "expected"), [
     ({"finding": "1913-05-18", "verification": "agreed"}, "conflict"),
     ({"evidence": "https://www.deeds.example/other#1 | Other page"}, "same_source"),
     ({"evidence": "Index 14"}, "unresolved"),
+    ({"evidence": "Bookshelf 45 | Leaf 6"}, "same_source"),
+    ({"evidence": "deeds.example/alternate | Leaf 6"}, "same_source"),
+    ({"evidence": "N/A | Leaf 6"}, "unresolved"),
+    ({"evidence": "Index 14 | 1913-05-17"}, "unresolved"),
+    ({"evidence": "Index 14 | <placeholder>"}, "unresolved"),
+    ({"gap": "unknown"}, "unresolved"),
     ({"gap": "Conflicting records."}, "unresolved"),
     ({"evidence": "none"}, "unsupported"),
 ])
@@ -101,10 +128,11 @@ async def test_a_disagreement_or_no_distinct_evidence_cannot_finish_a_goal(fx, m
     assert not fx.ledger.search_sources("1913-05-17", contact_id=OWNER, session_id="elsewhere")
 
 
-async def test_prior_task_receipt_or_assigned_reference_swap_is_not_a_new_run(fx, monkeypatch):
+@pytest.mark.parametrize("receipt", [None, "kanban:other"])
+async def test_prior_task_receipt_or_assigned_reference_swap_is_not_a_new_run(fx, monkeypatch, receipt):
     goal, claim = await first_two(fx, monkeypatch)
     verifier = await replicate(fx, goal, claim.hermes_ref)
-    row = fx.mind.outcomes.record(verifier, status="done", hermes_ref="kanban:other", result=SECOND)
+    row = fx.mind.outcomes.record(verifier, status="done", hermes_ref=receipt, result=SECOND)
     assert row.outcome == "failed" and row.result_metadata["research_review"]["assessment"] == "same_run"
 
 
