@@ -120,7 +120,7 @@ def message_dependencies(message):
     return []
 
 
-def correction_membership(conn, source_id, message_hash):
+def correction_membership(conn, source_id, message_hash, *, exact_messages=None):
     """What can bring a correction to one message of a source, beyond its words: each correction recorded against
     that message in that source (a withdrawn one still fences it), and each source the message depends on
     (``message_dependencies``), as ``expand`` follows them. Two candidates with the same words carry the same
@@ -129,9 +129,15 @@ def correction_membership(conn, source_id, message_hash):
     members = {('correction', relation['annotation_source_id']) for relation in conn.execute(
         'SELECT annotation_source_id, target_message_hashes_json FROM source_annotations WHERE target_source_id=?',
         (source_id,)) if message_hash in json.loads(relation['target_message_hashes_json'])}
-    row = conn.execute('SELECT session_id, messages_json FROM turn_sources WHERE turn_id=?', (source_id,)).fetchone()
-    for message in json.loads(row['messages_json']) if row else ():
-        if source_message_hash(row['session_id'], message) == message_hash:
+    # Always re-read the source and its annotations. Only the hash lookup on
+    # an identical row can reuse the index of this preparation.
+    row = conn.execute('SELECT turn_id, session_id, messages_json FROM turn_sources WHERE turn_id=?',
+                       (source_id,)).fetchone()
+    if row:
+        matches = (exact_messages(row, message_hash) if exact_messages is not None else
+                   (m for m in json.loads(row['messages_json'])
+                    if source_message_hash(row['session_id'], m) == message_hash))
+        for message in matches:
             members.update(('source', ref.get('source_id'), ref.get('source_version'))
                            for ref in message_dependencies(message))
     return frozenset(members)
@@ -161,6 +167,23 @@ def expand(ledger, candidates, *, contact_id, session_id, covered=(), fence_sour
                     cached[identifier]['messages'] = json.loads(row['messages_json'])
             return cached[identifier]
 
+        # Repeated excerpts from one checkpoint share the exact row already
+        # read above. Keep hashes local to this expansion, including duplicate
+        # messages in document order. Never retain a lookup across reads.
+        versions, memberships = {}, {}
+
+        def source_version(identifier):
+            if identifier not in versions:
+                versions[identifier] = canonical_turn_digest(source(identifier)['messages'])
+            return versions[identifier]
+
+        def message_hashes(identifier):
+            if identifier not in memberships:
+                row = source(identifier)
+                memberships[identifier] = tuple(source_message_hash(row['session_id'], m)
+                                                for m in row['messages'])
+            return memberships[identifier]
+
         def candidate_hashes(candidate, identifier):
             # Assertion bundles carry canonical claim membership, not a JSON
             # string to reinterpret. Semantic excerpts already have one hash.
@@ -184,8 +207,7 @@ def expand(ledger, candidates, *, contact_id, session_id, covered=(), fence_sour
             # A conversation is indivisible: a surviving reply cannot carry an
             # erased or changed input under a newly rebound source revision.
             if original.get('kind') == 'conversation_pair' and any(
-                    source(ref['source_id']) is None or canonical_turn_digest(
-                        source(ref['source_id'])['messages']) != ref['source_version']
+                    source(ref['source_id']) is None or source_version(ref['source_id']) != ref['source_version']
                     for ref in original.get('_conversation_source_refs', [])):
                 continue
             pending = [(identifier, candidate_hashes(original, identifier)) for identifier in ids]
@@ -196,8 +218,8 @@ def expand(ledger, candidates, *, contact_id, session_id, covered=(), fence_sour
                 row = source(identifier)
                 if row is None:
                     continue
-                version = canonical_turn_digest(row['messages'])
-                hashes = {source_message_hash(row['session_id'], m) for m in row['messages']}
+                version = source_version(identifier)
+                hashes = set(message_hashes(identifier))
                 selected_hashes = hashes if selected_hashes is None else hashes.intersection(selected_hashes)
                 selected_hashes -= visited.get(identifier, set())
                 if not selected_hashes:
@@ -222,11 +244,11 @@ def expand(ledger, candidates, *, contact_id, session_id, covered=(), fence_sour
                     break
                 own_annotation = conn.execute('SELECT * FROM source_annotations WHERE annotation_source_id=?',
                                               (identifier,)).fetchone()
-                for message in row['messages']:
-                    if source_message_hash(row['session_id'], message) in selected_hashes:
+                for message, digest in zip(row['messages'], message_hashes(identifier)):
+                    if digest in selected_hashes:
                         for ref in message_dependencies(message):
                             parent = source(ref['source_id'])
-                            if parent and canonical_turn_digest(parent['messages']) == ref['source_version']:
+                            if parent and source_version(ref['source_id']) == ref['source_version']:
                                 # Dedicated annotations have exact target message
                                 # membership. Their own source link must not widen
                                 # a selected excerpt back to all sibling messages.
@@ -243,7 +265,7 @@ def expand(ledger, candidates, *, contact_id, session_id, covered=(), fence_sour
                 row = dict(original)
                 if visited:
                     row['_annotation_source_refs'] = [{'source_id': identifier,
-                        'source_version': canonical_turn_digest(source(identifier)['messages'])}
+                        'source_version': source_version(identifier)}
                         for identifier in visited]
                     row['_annotation_ids'] = ()
                     row['_annotation_message_hashes'] = {identifier: sorted(hashes)
@@ -269,7 +291,7 @@ def expand(ledger, candidates, *, contact_id, session_id, covered=(), fence_sour
                 ensure_ascii=False), atomic_evidence=True, epistemic_state='correction_evidence',
                 source_turn_ids=list(dict.fromkeys(ids + sorted(visited) + list(notes))))
             row['_annotation_source_refs'] = [{'source_id': identifier,
-                'source_version': canonical_turn_digest(source(identifier)['messages'])}
+                'source_version': source_version(identifier)}
                 for identifier in row['source_turn_ids'] if source(identifier)]
             row['_annotation_ids'] = tuple(sorted(notes))
             row['_annotation_message_hashes'] = {identifier: sorted(hashes) for identifier, hashes in visited.items()}

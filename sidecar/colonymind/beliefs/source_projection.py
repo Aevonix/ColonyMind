@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -2010,6 +2011,21 @@ class SourceClaimProjection:
              if str(row.get("source_uri") or "").startswith("turn:")]))
         if not turn_ids:
             return filter_unstructured(beliefs, time_query), []
+        # Several excerpts can name one long checkpoint. Index only this
+        # attempt's already scoped rows. A conversation lookup may have just
+        # re-read a source, so bind the index to its actual bytes and session.
+        # Keep all matches in order: repeated hashes are ambiguous for pairing.
+        indexes = {}
+
+        def exact_messages(source, digest):
+            key = source['turn_id'], source['session_id'], source['messages_json']
+            if key not in indexes:
+                index = {}
+                for message in json.loads(source['messages_json']):
+                    index.setdefault(source_message_hash(source['session_id'], message), []).append(message)
+                indexes[key] = index
+            return deepcopy(indexes[key].get(digest, [])) if isinstance(digest, str) else []
+
         with closing(self.ledger._connect()) as conn:
             sources = {row["turn_id"]: dict(row) for row in conn.execute(
                 # ``+contact_id``: read by turn id, not by walking every source of the person. Same rows.
@@ -2025,8 +2041,7 @@ class SourceClaimProjection:
                     source = sources.get(hit['turn_id'])
                     if not source or hit.get('role') not in ('assistant', 'user') or hit.get('excerpt_truncated'):
                         continue
-                    matches = [m for m in json.loads(source['messages_json'])
-                        if source_message_hash(source['session_id'], m) == hit.get('source_message_hash')]
+                    matches = exact_messages(source, hit.get('source_message_hash'))
                     if len(matches) != 1 or matches[0].get('content') != hit.get('content'):
                         continue
                     if hit['role'] == 'user':
@@ -2112,9 +2127,9 @@ class SourceClaimProjection:
                 # Carry canonical attribution through selection. Checkpoint
                 # scope cannot attest the speaker of every historical message.
                 hit.update({name: source[name] for name in ("contact_id", "session_id", "scope")})
-                for message in json.loads(source["messages_json"]):
-                    if hit.get('source_message_hash') and hit['source_message_hash'] != source_message_hash(source['session_id'], message):
-                        continue
+                digest = hit.get('source_message_hash')
+                messages = exact_messages(source, digest) if digest else json.loads(source['messages_json'])
+                for message in messages:
                     text = message.get("content")
                     if isinstance(text, list):
                         text = source_text(text)
@@ -2406,7 +2421,8 @@ class SourceClaimProjection:
                 for row in [*originals, *quotations]:
                     identity = row.get('source_turn_id'), row.get('source_message_hash')
                     if identity[1] in copied and identity not in membership:
-                        membership[identity] = correction_membership(conn, *identity)
+                        membership[identity] = correction_membership(conn, *identity, exact_messages=exact_messages)
+        indexes.clear()
         paired = pair_conversation_candidates(
             lead_pairs(filter_unstructured(quotations, time_query), input_pairs), input_pairs, sources)
         def pair_corrections(row):
