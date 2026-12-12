@@ -366,3 +366,32 @@ async def test_erasure_resets_observed_window_positions_and_revokes_a_stale_leas
     assert 'Window 2:' in calls[-1]
     assert all('Window 1:' not in text for text in calls)
     assert not await projection.process_one(Router())
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_concurrent_ledger_open_keeps_the_first_release_start(tmp_path, upgrade):
+    """A second opener can initialize the ledger after this one reads and before it writes."""
+    from colonymind.turns import projection_backlog as backlog
+
+    path = tmp_path / "ledger.db"
+    if upgrade:
+        with closing(sqlite3.connect(path)) as previous, previous:
+            backlog.initialize(previous, release="old", now=1010)
+
+    class DelayedOpener(sqlite3.Connection):
+        raced = False
+
+        def execute(self, sql, *args):
+            if not self.raced and sql.lstrip().upper().startswith(("INSERT", "UPDATE")):
+                self.raced = True
+                with closing(sqlite3.connect(path)) as first, first:
+                    backlog.initialize(first, release="new", now=1020)
+                    assert backlog.admit(first, now=1021, per_hour=12)
+            return super().execute(sql, *args)
+
+    with closing(sqlite3.connect(path, factory=DelayedOpener)) as delayed, delayed:
+        backlog.initialize(delayed, release="new", now=1030)
+        assert delayed.raced
+        rows = delayed.execute("SELECT release,started_at,last_admitted_at,admitted FROM projection_backlog")
+        assert rows.fetchall() == [("new", 1020, 1021, 1)]
+        assert not backlog.admit(delayed, now=1031, per_hour=12)

@@ -48,10 +48,12 @@ def initialize(conn, *, release: Optional[str] = None, now: Optional[float] = No
     release = release or _release()
     now = time.time() if now is None else float(now)
     row = conn.execute("SELECT release FROM projection_backlog WHERE id=1").fetchone()
-    if row is None:
-        conn.execute("INSERT INTO projection_backlog(id,release,started_at) VALUES (1,?,?)", (release, now))
-    elif row[0] != release:
-        conn.execute("UPDATE projection_backlog SET release=?,started_at=? WHERE id=1", (release, now))
+    if row is None or row[0] != release:
+        # Another opener may have started this release since our read. Preserve
+        # its start time, and keep admission history across release changes.
+        conn.execute("""INSERT INTO projection_backlog(id,release,started_at) VALUES (1,?,?)
+                        ON CONFLICT(id) DO UPDATE SET release=excluded.release, started_at=excluded.started_at
+                        WHERE projection_backlog.release <> excluded.release""", (release, now))
 
 
 def watermark(conn) -> float:
