@@ -144,6 +144,17 @@ class Spool:
         with self._file():
             return deepcopy(self._acks.get(key))
 
+    def records_for(self, path: str) -> list[dict]:
+        """Return detached records for one exact path, in append order."""
+        with self._file():
+            return deepcopy([row for row in self._requests.values() if row["path"] == path])
+
+    def responses_for(self, path: str) -> list[tuple[str, Any]]:
+        """Observe the responses for a path under one file lock, including unacknowledged keys."""
+        with self._file():
+            return deepcopy([(key, self._acks.get(key)) for key, row in self._requests.items()
+                             if row["path"] == path])
+
     def probe(self) -> bool:
         try:
             with self._file() as fd:

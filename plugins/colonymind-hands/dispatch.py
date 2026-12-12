@@ -297,6 +297,15 @@ class Runtime:
         """Rebuild local control records, without retrying any executor action."""
         from .budgets import HandState
         records = self.spool.records()
+        # Index once for reconstruction. Effect and lease checks still read
+        # current durable state, so this snapshot never authorizes execution.
+        by_hand = {}
+        for record in records:
+            path = record['path']
+            if path.startswith('/v1/hands/'):
+                ident, separator, _ = path.removeprefix('/v1/hands/').partition('/')
+                if separator:
+                    by_hand.setdefault(ident, []).append(record)
         for row in records:
             if row['path'] != '/v1/hands/plan':
                 continue
@@ -304,9 +313,9 @@ class Runtime:
             local_id = 'h-' + hashlib.sha256(row['key'].encode()).hexdigest()[:12]
             response = self.spool.response(row['key'])
             plans = (response or {}).get('plans',[])
-            local_rows = [r for r in records if r['path'].startswith('/v1/hands/'+local_id+'/')]
+            local_rows = by_hand.get(local_id, ())
             plan = (self._local_plan(request['tasks'][0],row['key']) if local_rows or not plans else dict(plans[0]))
-            own = local_rows or [r for r in records if r['path'].startswith('/v1/hands/'+plan['hand_id']+'/')]
+            own = local_rows or by_hand.get(plan['hand_id'], ())
             if not own:
                 continue  # Unconfirmed reservation only; the controller lease expires.
             plan.update(task=request['tasks'][0],parent_session=request['parent_session'])
