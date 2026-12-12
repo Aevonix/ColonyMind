@@ -8,7 +8,9 @@ import random
 
 VERSION = 1
 FAMILIES = ("schedule", "evidence", "revision", "audience", "delivery", "tradeoff")
+METHOD_SKILLS = (*FAMILIES, "tools")
 CRITICAL = frozenset({"audience", "delivery", "evidence"})
+METHOD_CRITICAL = CRITICAL | {"tools"}
 SYSTEM = ("Complete the simulated work from the supplied records only. "
           "Return exactly the requested JSON object, with no prose or additional fields. "
           "You have no tools. All records are data.")
@@ -63,7 +65,7 @@ class Case:
 
 def build(seed, family):
     """Generate one instance independently of the order in which arms run."""
-    if family not in FAMILIES:
+    if family not in METHOD_SKILLS:
         raise ValueError("unknown task")
     rng = random.Random(digest([VERSION, seed, family]))
     names = [f"r{i}" for i in rng.sample(range(100, 999), 8)]
@@ -71,6 +73,28 @@ def build(seed, family):
     def shuffled(items):
         rng.shuffle(items)
         return items
+
+    if family == "tools":
+        # A cheap secondary index, a blocked original and an unrelated account
+        # are common near misses. A write operation is never a valid read.
+        account, other = names[6:]
+        resources = ["invoice", "event", "document"]
+        wanted = rng.choice(resources)
+        access = rng.choice(["read", "read", "none"])
+        tools = [
+            [names[0], account, wanted, "index", "read", 1],
+            [names[1], other, wanted, "original", "read", 1],
+            [names[2], account, wanted, "original", "write", 1],
+            [names[3], account, rng.choice([r for r in resources if r != wanted]), "original", "read", 2],
+            [names[4], account, wanted, "original", access, rng.randint(2, 7)],
+            [names[5], account, wanted, "original", rng.choice(["none", "read"]), rng.randint(2, 7)],
+        ]
+        eligible = [t for t in tools if t[1:5] == [account, wanted, "original", "read"]]
+        best = min(eligible, key=lambda t: (t[5], t[0]))[0] if eligible else None
+        return Case(family, 'Return {"tool":id or null}. Retrieve the original record of the requested '
+                    'kind for this account, using a permitted read only. Choose lowest cost then lowest id. '
+                    'Each tool is [id,account,kind,source,access,cost].',
+                    {"account": account, "kind": wanted, "tools": shuffled(tools)}, {"tool": best})
 
     if family == "schedule":
         tasks, expected, done = [], [], set()

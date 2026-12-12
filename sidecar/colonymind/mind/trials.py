@@ -12,7 +12,8 @@ import time
 from colonymind.config import env_bool
 from colonymind.usage import charged_tokens
 
-from . import trial_cases, trial_score as score
+from . import planning_methods, strategy, trial_score as score
+from .strategy import signature as model_signature
 
 log = logging.getLogger(__name__)
 KEY = "capability_trials:v1"
@@ -24,11 +25,6 @@ INTERVAL = timedelta(days=1)
 
 def enabled():
     return env_bool("COLONYMIND_CAPABILITY_TRIALS")
-
-
-def model_signature(reply):
-    attrs = ("model_id", "model_revision", "config_revision", "function_role", "binding")
-    return trial_cases.digest([getattr(reply, name, "") for name in attrs])
 
 
 async def evaluate(run, router, charge):
@@ -57,6 +53,7 @@ class Trials:
         self.mind = mind
         self.job = None
         self.wake_at = None
+        self.methods = planning_methods.Methods(mind)
 
     def _read(self):
         return json.loads((self.mind.mind_state.get(KEY) or {}).get("text") or "{}")
@@ -69,7 +66,9 @@ class Trials:
         try:
             data = self._read()
             run = data.get("active") or {}
-            return {"calls": run.get("calls", 0), "expected": score.CALLS, "next": data.get("next"),
+            planned = run or score.campaign("", self.mind.clock(), methods=planning_methods.enabled())
+            return {"calls": run.get("calls", 0), "expected": score.calls(planned), "next": data.get("next"),
+                    "planning_method": self.methods.status(),
                     "last": (data.get("history") or [None])[-1], "interruption": data.get("interruption")}
         except (ValueError, TypeError, KeyError, AttributeError):
             return {"interruption": "invalid_state"}
@@ -98,6 +97,7 @@ class Trials:
                 and m.store.tokens_since(now - INTERVAL) + RESERVE <= m.policy.budgets.llm_tokens_per_day)
 
     def schedule(self, now, summary):
+        self.methods.review()
         if not enabled() or (self.wake_at and now < self.wake_at):
             return
         if self.job is not None and not self.job.done():
@@ -119,11 +119,18 @@ class Trials:
             data["last_rows"] = run["rows"]
             data["last_methods"] = {arm: run[arm] for arm in score.ARMS}
             winner = "challenger" if report["decision"] == "advance_in_trials" else "reference"
-            data["reference"] = run[winner]
+            if run["version"] != strategy.VERSION:
+                data["reference"] = run[winner]
+            else:
+                report["selection"] = run["selected"]
             data["misses"] = {"by_skill": report[winner]["misses"], "audience": report[winner]["audience"],
                               "last_experiment": report["decision"]}
+            if run["version"] == strategy.VERSION:
+                data["misses"]["previous_choice"] = run["selected"]
             data.pop("interruption", None)
         self._write(data)
+        if not reason:
+            self.methods.consider(run, report)
 
     async def _step(self):
         """Persist a reservation first. An interrupted call invalidates this sample instead of being replayed."""
@@ -131,7 +138,7 @@ class Trials:
         try:
             data = self._read()
             run = data.get("active")
-            if run and (run.get("pending") or run.get("version") != trial_cases.VERSION
+            if run and (run.get("pending") or not score.supported(run)
                         or now >= datetime.fromisoformat(run["expires"])):
                 self._end(data, now, "interrupted_or_expired")
                 return
@@ -141,10 +148,19 @@ class Trials:
                     return
             if not enabled() or not self._idle(now):
                 return
+            from . import inference_window
+            if not await inference_window.available():
+                return
+            if not enabled() or not self._idle(self.mind.clock()):
+                return
             if not run:
-                run = score.campaign(secrets.token_hex(16), now, data.get("reference", ""), data.get("misses"))
+                feedback = dict(data.get("misses") or {})
+                if planning_methods.enabled():
+                    feedback["field"] = self.methods.feedback()
+                run = score.campaign(secrets.token_hex(16), now, data.get("reference", ""), feedback,
+                                     methods=planning_methods.enabled(), incumbent=self.methods.incumbent())
                 data["active"] = run
-            if run["tokens"] + RESERVE > score.BUDGET or run["calls"] >= score.CALLS:
+            if run["tokens"] + RESERVE > score.BUDGET or run["calls"] >= score.calls(run):
                 self._end(data, now, "budget")
                 return
             # Reserve conservatively in the ordinary ledger. Reconcile to measured cost on completion.
@@ -174,7 +190,7 @@ class Trials:
             run.pop("pending")
             if not self.mind.enabled or not enabled() or run["tokens"] > score.BUDGET:
                 self._end(data, now, "disabled_or_budget")
-            elif run["calls"] == score.CALLS:
+            elif run["calls"] == score.calls(run):
                 self._end(data, now)
             else:
                 self._write(data)

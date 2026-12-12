@@ -369,7 +369,8 @@ class Mind:
                                state_on=self.faculties["affect"], rules_on=self.faculties["affect_rules"],
                                tz=self.tz, clock=self.clock)
         self.deliberation = Deliberation(router, clock=self.clock, tokens_allowed=self.authority.tokens_allowed,
-                                         enabled=self.faculties["deliberation"], budgets=self.policy.budgets)
+                                         enabled=self.faculties["deliberation"], budgets=self.policy.budgets,
+                                         methods=self.trials.methods)
         self.composer = Composer(router, clock=self.clock, tokens_allowed=self.authority.tokens_allowed,
                                  enabled=self.faculties["people"])
         self.goals = Goals(store, budgets=self.policy.budgets, clock=self.clock,
@@ -2713,6 +2714,7 @@ class Mind:
             if explanation:
                 shaped.extra = {**(shaped.extra or {}), "learned": explanation}
             row = await self._form(shaped, score, now)
+            self.trials.methods.bind(candidate, row)
             if row is None:
                 # A thought was spent and formed nothing: charge it (anti-rumination bounds the retries)
                 # and keep the tokens of the call on the books even without an intention row.
@@ -2903,6 +2905,8 @@ class Mind:
             # The deliberated plan before any guidance is appended (affect's note, a recorded view): the
             # identical-plan refusal hashes this, so guidance never makes a repeat look new (map X13).
             context["plan_body"] = candidate.text
+            if context.get("planning_pilot"):
+                context["body"] += "\nReport separate finding: and evidence: lines with a checkable source."
             if candidate.kind == "task" and self.opinions is not None and not research_plan.replica(context):
                 lines, ids = self.opinions.task_lines(candidate)
                 if lines:
