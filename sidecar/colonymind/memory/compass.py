@@ -449,6 +449,12 @@ async def select_context(sections: list, query: str, rerank_fn, *, settings: Sel
     if rerank_fn is None:  # a configuration, not a failure: no warning
         logger.debug("context selection skipped: no reranker configured")
         return assembled(status="fallback", reason="no_reranker")
+    # With no possible first item, no ranking or fallback can add one.
+    # Check the host's room, not the smaller selection budget. Fallback
+    # may use the full allowance. Pinned items already paid their framing.
+    if room != math.inf and not any(cost_of(item, opened_by_pin) <= room for item in candidates):
+        return kept(set(), 0, status="selected", judged=0, unjudged=len(candidates),
+                    elapsed_ms=0.0, reason="no_item_fits")
     written = {id(item): _document(item, sections[item.section].title or sections[item.section].id)
                for item in candidates}
     # Every candidate is ranked against the message before the cap; lane priority only breaks ties.

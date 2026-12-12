@@ -531,6 +531,14 @@ provider cannot keep part of it inline, so a deployment whose owner-critical
 items can exceed 10,000 characters raises `hooks.output_spill.max_chars`.
 A request without `inline_chars` is bounded by the selection budget alone.
 
+If the memory and pinned items fit but leave too little room for even one
+optional item with its heading, selection can finish without a second rerank.
+The first recall still runs. The selection report records `no_item_fits`, and
+the health counter `judge.no_item_fits` counts those turns separately. A
+candidate sharing a heading with a pinned item pays only its own cost. An
+exact fit still gets ranked. A small selection budget alone cannot trigger
+this shortcut because a fallback may use the full inline allowance.
+
 Why the memory packet is not re-judged. The first version pooled the memory
 items with the other lanes. On a copy of a deployed store (552 per-turn probe
 requests over owner claims, from another session and from the claim's own
