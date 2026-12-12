@@ -30,6 +30,7 @@ import re as _tre
 import sys
 import threading
 import time as _ttime
+from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
@@ -229,38 +230,71 @@ def _active_hermes_home() -> Path:
     return get_hermes_home().expanduser().resolve()
 
 
-def _hermes_yaml(hermes_home: Path) -> dict[str, Any]:
+# Agent construction can recur on every speaker change in a shared chat. Keep
+# only one small provider projection, never the full YAML or an inline API key.
+_PROFILE_DEFAULTS: tuple[Path, bytes, dict[str, Any]] | None = None
+
+
+def _cacheable_defaults(config: dict[str, Any]) -> bool:
+    if config.keys() - {"url", "key_file", "contact_id", "timezone", "recall_notice"}:
+        return False
+    notice = config.get("recall_notice", {})
+    if not isinstance(notice, dict) or notice.keys() - {"destination", "details"}:
+        return False
+    fields = [v for k, v in config.items() if k != "recall_notice"] + list(notice.values())
+    if not all(isinstance(v, bool) or (isinstance(v, str) and len(v) <= 2048) for v in fields):
+        return False
+    url = config.get("url")
+    return url is None or isinstance(url, str) and bool(_tre.fullmatch(r"https?://[^/?#@\s]+/?", url))
+
+
+def _profile_defaults(hermes_home: Path) -> dict[str, Any]:
+    """Read every time, reuse only an identical profile's raw YAML defaults.
+
+    Atomic replacement of a single snapshot keeps concurrent reads independent.
+    A racing publish can cost a reparse, never select another profile's values.
+    """
+    global _PROFILE_DEFAULTS
     import yaml
     path = hermes_home / "config.yaml"
-    try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, UnicodeError, yaml.YAMLError):
-        raise ValueError("Selected profile has invalid Hermes configuration") from None
-    if loaded is None:
+    if not path.exists():
         return {}
-    if not isinstance(loaded, dict):
-        raise ValueError("Selected profile has invalid Hermes configuration")
-    return loaded
+    text = path.read_text(encoding="utf-8")
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    cached = _PROFILE_DEFAULTS
+    if cached is not None and cached[:2] == (path, digest):
+        return deepcopy(cached[2])
+    try:
+        native = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise ValueError from None
+    if native is None:
+        return {}
+    if not isinstance(native, dict):
+        raise ValueError
+    config: dict[str, Any] = {}
+    shared = (native.get("plugins") or {}).get("colonymind") or {}
+    if isinstance(shared, dict):
+        if shared.get("sidecar_url"):
+            config["url"] = shared["sidecar_url"]
+        if shared.get("key_file"):
+            config["key_file"] = shared["key_file"]
+        if "recall_notice" in shared:
+            config["recall_notice"] = shared["recall_notice"]
+    memory = native.get("memory") or {}
+    values = memory.get("config") if isinstance(memory, dict) else None
+    if values is not None and not isinstance(values, dict):
+        raise ValueError
+    config.update(values or {})
+    if _cacheable_defaults(config):
+        _PROFILE_DEFAULTS = (path, digest, deepcopy(config))
+    return config
 
 
 def _profile_config(hermes_home: Path) -> dict[str, Any]:
     """Shared ``plugins.colonymind`` keys, then ``memory.config``, then the profile JSON."""
-    config: dict[str, Any] = {}
     try:
-        native = _hermes_yaml(hermes_home)
-        shared = (native.get("plugins") or {}).get("colonymind") or {}
-        if isinstance(shared, dict):
-            if shared.get("sidecar_url"):
-                config["url"] = shared["sidecar_url"]
-            if shared.get("key_file"):
-                config["key_file"] = shared["key_file"]
-            if "recall_notice" in shared:
-                config["recall_notice"] = shared["recall_notice"]
-        memory = native.get("memory") or {}
-        values = memory.get("config") if isinstance(memory, dict) else None
-        if values is not None and not isinstance(values, dict):
-            raise ValueError
-        config.update(values or {})
+        config = _profile_defaults(hermes_home)
         path = _profile_config_path(hermes_home)
         if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
