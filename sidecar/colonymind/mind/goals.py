@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from colonymind.initiatives.models import MIND_ACTIVE_STATUSES, StoredInitiative
 
-from . import research_plan
+from . import research_plan, research_review
 from .drives import slug
 from .rank import Candidate
 from colonymind.util.temporal import now_utc
@@ -198,11 +198,11 @@ class Goals:
         if self.running_step(goal) is not None or self.budget_spent(goal):
             return None
         context = goal_context(goal)
-        done = self.steps_done(goal)
         ordinal = len([row for row in self.steps(goal) if row.status != "dropped"]) + 1
         topic = str(context.get("topic") or goal.description)
         if plan_of(goal):
             return self._planned_step(goal, ordinal, topic)
+        done = self.steps_done(goal)
         return Candidate(
             type=STEP_TYPE, drive=goal.drive or "curiosity", kind="task",
             title=f"Step {ordinal} of goal: {topic}"[:160], dedup_key=f"goal:{goal.id}:step:{ordinal}",
@@ -237,9 +237,12 @@ class Goals:
     def check(self, goal: StoredInitiative, *, evaluate: Callable[..., Optional[bool]]) -> Optional[bool]:
         """The goal's success check over mind-observable state; None when it cannot run."""
         plan = plan_of(goal)
-        if research_plan.sequential(plan) and not research_plan.satisfied(plan, self.steps(goal)):
-            return False
-        steps_done = self.steps_done(goal)
+        if research_plan.sequential(plan):
+            steps_done = self.steps(goal)
+            if not research_plan.satisfied(plan, steps_done):
+                return False
+        else:
+            steps_done = self.steps_done(goal)
         latest = steps_done[-1] if steps_done else None
         return evaluate(goal.success_check, summary=str(latest.result or "") if latest else "",
                         result=(latest.result_metadata or {}).get("result") if latest else None,
@@ -270,10 +273,14 @@ class Goals:
     def render(self, goal: StoredInitiative) -> Dict[str, Any]:
         context = goal_context(goal)
         steps = self.steps(goal)
+        plan = plan_of(goal)
+        # Recompute from the original rows to account for corrections since settlement.
+        review = research_review.checkpoint(plan, steps) if research_plan.sequential(plan) else None
         return {
+            **({"research_review": review} if review else {}),
             "id": goal.id, "title": goal.description, "drive": goal.drive, "status": goal.status,
             "topic": context.get("topic"), "description": context.get("description"),
-            "steps_done": len([row for row in steps if row.outcome == "done"]),
+            "steps_done": len(review["accepted"]) if review else sum(row.outcome == "done" for row in steps),
             "steps": len([row for row in steps if row.status != "dropped"]),
             "tasks": int(context.get("tasks") or DEFAULT_TASKS),
             "horizon": (goal.due_at or goal.expires_at).isoformat() if (goal.due_at or goal.expires_at) else None,

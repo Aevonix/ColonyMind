@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
+from . import research_plan, research_review
 from .answers import EXPLICIT, PATHS as ANSWER_PATHS
 from .rank import CHECK_IN_TYPES, OUTREACH_ANSWER, OUTREACH_TOPIC, OUTREACH_TYPES
 
@@ -424,10 +425,20 @@ class Outcomes:
         now = self.clock()
         check_result = evaluate_check(row.success_check, commitments=self.commitments, followups=self.followups,
                                       summary=summary, result=result) if row.success_check else None
-        if row.parent_goal_id and isinstance(row.context, dict):
-            from . import research_plan
-            if row.context.get("plan_kind") == research_plan.KIND:
-                check_result = bool(research_plan.report(summary, result))
+        context = row.context if isinstance(row.context, dict) else {}
+        review = None
+        if row.parent_goal_id and context.get("plan_kind") == research_plan.KIND:
+            parsed = research_review.read(summary, result)
+            assessment = "incomplete"
+            if outcome == "done":
+                previous = [step for step in self.store.goal_steps(row.parent_goal_id) if step.id != row.id]
+                assessment = parsed.assess(previous)
+            review = {"assessment": assessment, "gap": bool(parsed.gap)}
+            check_result = assessment in {"source_supplied", "report_only"}
+        elif (row.kind == "goal" and by == "mind" and outcome in {"done", "expired"}
+              and research_plan.sequential(context.get("plan"))):
+            review = research_review.checkpoint(context["plan"], self.store.goal_steps(row.id))
+            summary = f"{summary}. {research_review.review_line(review)}"
         # The success check decides (docs/MIND.md, Verification). The owner's word stands whatever the check
         # says, and a check the mind ran itself (a goal closed over its finished steps) is the check that passed.
         # Any other report of done whose check did not pass settles as failed under ``CHECK_NOT_PASSED``.
@@ -455,6 +466,8 @@ class Outcomes:
         status = {"done": "done", "failed": "failed", "expired": "expired", "denied": "cancelled",
                   "cancelled": "cancelled", "uncertain": "uncertain"}[outcome]
         metadata = dict(row.result_metadata or {})
+        if review is not None:
+            metadata["research_review"] = review
         if result is not None:
             metadata["result"] = result   # the structured report; a parent goal's check reads it too
         if check_result is not None:
@@ -508,7 +521,13 @@ class Outcomes:
         if self.autobiography is not None and updated is not None and lineage is not None:
             self.autobiography.record(updated.id, f"outcome_{outcome}", self._narrate(updated, check_result),
                                       outcome=outcome, verified=verifier, lineage=lineage)
-            if outcome == "done" and updated.type in FINDING_TYPES and str(summary or "").strip():
+            if updated.type in FINDING_TYPES and review is not None:
+                # Persist structured-only findings too. The source is the worker, not an independent judge.
+                entry = research_review.accepted(updated)
+                if entry:
+                    self.autobiography.record(updated.id, "finding", entry.memory(self._topic(updated)),
+                                              topic=self._topic(updated), verified=verifier, audience="owner")
+            elif outcome == "done" and updated.type in FINDING_TYPES and str(summary or "").strip():
                 self.autobiography.record(updated.id, "finding", self._finding(updated, summary),
                                           topic=self._topic(updated), verified=verifier,
                                           audience=self.finding_audience(updated))
@@ -669,9 +688,15 @@ class Outcomes:
         text = f"My {what} '{Autobiography.name(row)}' ended {row.outcome}"
         if row.hermes_ref:
             text += f" ({row.hermes_ref})"
-        if row.result:
+        review = (row.result_metadata or {}).get("research_review")
+        if review and "assessment" in review:
+            # A rejected or unsupported finding stays in its audit row. Never echo it into recall.
+            text += f". Report assessment: {review['assessment']}"
+        elif row.result:
             text += f": {str(row.result)[:300]}"
-        if check_result is True:
+        if review and check_result is True:
+            text += ". The check covered report structure only."
+        elif check_result is True:
             text += ". The check confirmed it."
         elif check_result is False:
             text += ". The check found it not achieved."
