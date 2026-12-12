@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -384,6 +385,12 @@ class OpenAIAPIRerankerProvider(RerankerProvider):
         self._prompt_style: str = ""
         from colonymind.vector.http_client import KeepAliveClient
         self._http = KeepAliveClient(timeout=30)
+        # Keep single-flight unless the selected server supports parallel
+        # requests. This applies to gated recall and judging only.
+        try:
+            self.rerank_capacity = max(1, int(os.getenv("COLONYMIND_REMOTE_RERANK_CONCURRENCY", "1")))
+        except ValueError:
+            self.rerank_capacity = 1
 
     def configure(self, base_url: str, api_key: str, prompt_style: str = "") -> None:
         self._base_url = base_url.rstrip("/")

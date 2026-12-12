@@ -1,26 +1,26 @@
-"""One rerank call at a time per reranker, and never a queue.
+"""A bounded number of active reranks per provider, one by default. Never queue.
 
 A reranker server may not cancel a call its client gave up on: it computes the answer anyway, and the next call
 waits behind that unfinished work. The per-turn judge, which runs after recall, then tends to miss its own deadline
 whenever recall missed.
 
-Recall and the judge start a call only when their reranker is idle. A concurrent recall of the same ranked input
-in the same audience can join an active recall. All other callers skip at once (``RerankBusy``).
+Recall and the judge require a free slot. A concurrent recall of identical ranked input in the same audience
+can join a matching active recall even at capacity. Unrelated callers skip at capacity (``RerankBusy``).
 
-Recall's call is shielded: it keeps the reranker (this gate) until the server answers, whether or not recall still
+Recall's call is shielded: it keeps its slot until the server answers, whether or not recall still
 waits, bounded by ``COLONYMIND_RERANK_HOLD_LIMIT_MS`` (default 30,000, the remote provider's own HTTP timeout), so
-the judge that follows it in the same turn skips instead of waiting behind it. A caller that stopped waiting may
+with one slot the judge that follows it in the same turn skips instead of waiting behind it. A caller that stopped waiting may
 still use the answer if it arrives in a window the caller names (recall: while the turn's other lanes are still
 being assembled, ``turn_budget.late_answer``).
 
 The judge's call is not held (``hold=False``): the judge has no use for a late answer, and the next call is the next
 turn's recall, which a held gate would make skip its rerank for as long as the server takes to finish the judge's
 call. When the judge stops waiting (its deadline passed, or it was cancelled) its call is cancelled on this side and
-the gate is free at once.
+its slot is free at once.
 
-Single flight on the server lasts until the answer, the hold limit or a caller that does not hold giving up,
+A slot remains occupied until the answer, the hold limit or a caller that does not hold giving up,
 whichever comes first. The gate knows when an answer arrives, not when a server stops working on a call its client
-gave up: once the gate is freed (the call is cancelled on this side), the next call may reach a server still
+gave up: once a slot is freed (the call is cancelled on this side), the next call may reach a server still
 computing the first.
 
 The gate is process-wide: one per reranker object, shared by every recall and judge call in the process.
@@ -95,40 +95,45 @@ def hold_limit_s() -> float:
 
 
 class RerankGate:
-    """The one call in flight on a reranker, if any."""
+    """Share capacity between recall and the judge, retaining each caller's deadline."""
 
-    def __init__(self) -> None:
-        self._flight: _Flight | None = None
+    def __init__(self, capacity: int = 1) -> None:
+        self.capacity = capacity if type(capacity) is int and capacity > 0 else 1
+        self._flights: dict[asyncio.Task, _Flight] = {}
         self._lock = threading.Lock()
 
+    def _prune(self) -> None:
+        # A done callback may still be pending, or its event loop may be gone.
+        for task in tuple(self._flights):
+            if task.done() or task.get_loop().is_closed():
+                del self._flights[task]
+
     def busy(self) -> bool:
-        flight = self._flight
-        if flight is None or flight.task.done():
-            return False
-        try:
-            return not flight.task.get_loop().is_closed()
-        except Exception:
-            return False
+        """True while any task is in flight, including an abandoned recall."""
+        with self._lock:
+            self._prune()
+            return bool(self._flights)
 
     def start(self, call: Callable[[], Awaitable[Any]]) -> asyncio.Task | None:
-        """Start ``call()`` when the reranker is idle and return its task, which holds the gate until it ends or is
-        released (``release``); None when an earlier call is still in flight."""
+        """Start a distinct call if a slot is free."""
         flight, _ = self.acquire(call, None)
         return flight.task if flight else None
 
     def acquire(self, call, key) -> tuple[_Flight | None, bool]:
-        """Return the active flight and whether this caller joined it."""
+        """Join an exact match first, including when the provider is full."""
         with self._lock:
-            if self.busy():
-                current = self._flight
-                if (key is not None and current.waiters and current.task.get_loop() is asyncio.get_running_loop()
-                        and current.key == key):
-                    current.waiters += 1
-                    current.shared = True
-                    return current, True
+            self._prune()
+            if key is not None:
+                loop = asyncio.get_running_loop()
+                for current in self._flights.values():
+                    if current.waiters and current.task.get_loop() is loop and current.key == key:
+                        current.waiters += 1
+                        current.shared = True
+                        return current, True
+            if len(self._flights) >= self.capacity:
                 return None, False
             task = asyncio.ensure_future(self._held(call))
-            self._flight = flight = _Flight(task, key)
+            self._flights[task] = flight = _Flight(task, key)
         task.add_done_callback(self._released)
         return flight, False
 
@@ -146,22 +151,26 @@ class RerankGate:
     def release(self, task: asyncio.Task) -> None:
         """Free the gate from ``task`` at once and cancel it: its caller has no use for the answer."""
         with self._lock:
-            if self._flight is not None and self._flight.task is task:
-                self._flight = None
+            self._flights.pop(task, None)
         task.cancel()
 
     def _released(self, task: asyncio.Task) -> None:
         with self._lock:
-            if self._flight is not None and self._flight.task is task:
-                self._flight = None
+            self._flights.pop(task, None)
         if not task.cancelled():
             task.exception()  # retrieved here: its caller may have stopped waiting for it
 
     async def idle(self) -> None:
         """Wait until no call is in flight (tests; an orderly shutdown)."""
-        flight = self._flight
-        if flight is not None and not flight.task.done():
-            await asyncio.gather(asyncio.shield(flight.task), return_exceptions=True)
+        loop = asyncio.get_running_loop()
+        while self.busy():
+            with self._lock:
+                local = [task for task in self._flights if task.get_loop() is loop]
+            if local:
+                await asyncio.gather(*(asyncio.shield(task) for task in local), return_exceptions=True)
+            else:
+                # An asyncio task cannot be awaited by another event loop.
+                await asyncio.sleep(.01)
 
 
 _GATES: "weakref.WeakKeyDictionary[Any, RerankGate]" = weakref.WeakKeyDictionary()
@@ -174,13 +183,14 @@ def gate_for(rerank_fn) -> RerankGate:
     owner = getattr(rerank_fn, "__self__", None)
     if owner is None:
         owner = rerank_fn
+    capacity = getattr(owner, "rerank_capacity", 1)
     with _REGISTRY:
         try:
             gate = _GATES.get(owner)
             if gate is None:
-                gate = _GATES[owner] = RerankGate()
+                gate = _GATES[owner] = RerankGate(capacity)
         except TypeError:  # not weakly referenceable
-            gate = _UNWEAKABLE.setdefault(id(owner), RerankGate())
+            gate = _UNWEAKABLE.setdefault(id(owner), RerankGate(capacity))
         return gate
 
 
@@ -190,7 +200,7 @@ async def rerank_once(rerank_fn, query: str, documents: list, *, timeout_s: floa
                       joined: Callable[[], None] | None = None) -> tuple[Any, bool]:
     """``(results, late)``: the reranker's answer within ``timeout_s``, or after it within ``late``'s window.
 
-    Raises ``RerankBusy`` at once for an unrelated or abandoned flight, and ``TimeoutError`` when the answer
+    Raises ``RerankBusy`` at capacity without a joinable match, and ``TimeoutError`` when the answer
     is not in by then. With ``hold`` (recall) the call is never cancelled by its caller: it holds the gate until the
     server answers or the hold limit passes. Without it (the judge) a call its caller stopped waiting for, past its
     window or cancelled, is cancelled and frees the gate at once. ``started`` is called once the call has started

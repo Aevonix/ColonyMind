@@ -624,21 +624,21 @@ starts. With a hung embedder and a hung reranker the route still answers
 within the host's wait: one embedding attempt, the rerank deadline, and a judge
 that skips the busy reranker.
 
-One rerank call at a time (`memory/rerank_gate.py`): recall and the judge reach
-the reranker through one gate per reranker, process-wide. A call starts only on
-an idle reranker. Recall's call keeps the gate until the server answers, whether
-or not recall still waits (at most `COLONYMIND_RERANK_HOLD_LIMIT_MS`, default
-30,000), so the judge after it skips instead of waiting behind it. The judge's
-call keeps the gate only while the judge waits: the judge has no use for a late
-answer, so when its deadline passes or it is cancelled its call is cancelled and
-the gate is free at once, and the next turn's recall reranks instead of skipping
-behind it. Single flight on the server lasts only that long: the gate knows when
-an answer arrives, not when a server stops working on an abandoned call, so once
-the gate is freed (past the hold limit, or once the judge gave up) the next call
-may reach a server still computing the first.
-A call that finds the gate held is skipped at once, never queued
-behind work the server has not finished. Concurrent turns therefore do not
-share a busy reranker: the later one falls back. An answer that arrives after
+Recall and the judge share a process-wide gate per reranker
+(`memory/rerank_gate.py`). Each gate allows one active call by default.
+If a remote OpenAI-compatible endpoint has verified parallel capacity, set
+`COLONYMIND_REMOTE_RERANK_CONCURRENCY` to its measured positive limit before
+starting the sidecar. Local models retain one slot. Run representative
+concurrent sessions and check answer retention, busy fallbacks, timeouts and
+tail latency before raising the limit. Every sidecar process has its own gate.
+
+An identical recall can join an active request only within the same audience,
+session, group and source watermark. Other requests use separate slots. If no
+slot is free they fall back immediately. A recall that stops waiting holds
+its slot until the server answers or `COLONYMIND_RERANK_HOLD_LIMIT_MS`
+(default 30,000) expires. A judge releases its slot when it stops waiting.
+A remote server may continue computing a request after client cancellation.
+An answer that arrives after
 recall's deadline is used while the turn's other lanes are still being
 assembled, since it costs the turn nothing. The explicit
 `/v1/host/memory/rerank` API is not gated.
