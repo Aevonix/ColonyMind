@@ -128,8 +128,8 @@ def _history(ideas, plan, steps, tools, *, through, settling=False):
                 or repair.reused(plan, task.hermes_ref)
                 or task.context.get(TYPE) != _binding(plan, kind, target, tools, dependencies)):
             return None
-        # Preserve an already dispatched independent draft during a confirmed
-        # input wait. Scheduling and joint review still require ordinary history.
+        # A confirmed wait can preserve an existing approval or a dispatched
+        # draft. Admission, dispatch and joint review require ordinary history.
         if branch:
             prior.input_wait = bool(settling and task.hermes_kind == "kanban" and task.verified == "hermes_failure"
                                     and _bound_input(plan, task))
@@ -344,8 +344,11 @@ def _current(ideas, task, now, *, settling=False):
     return (payload, history) if payload else None
 
 
-def current(ideas, task, now):
-    return bool(_current(ideas, task, now))
+def current(ideas, task, now, *, retain_approval=False):
+    """A valid approval can outlast a sibling's input wait. Only brief() permits dispatch."""
+    queued = (retain_approval and task.status == "approved" and task.decision == "act"
+              and not task.assigned_at and not task.hermes_ref and not task.outcome)
+    return bool(_current(ideas, task, now, settling=queued))
 
 
 def input_marker(task, summary):

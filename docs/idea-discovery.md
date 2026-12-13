@@ -266,8 +266,10 @@ work or new private plans. Installing them does not reclassify a backlog.
   input, an independent worker already in flight can still submit a
   supported draft. The controller checks the waiting task's board receipt,
   input marker and original plan. The draft stays private. A request for
-  input grants no new work or review slot. Cancellation, expiry or a
-  changed source can still invalidate the work.
+  input grants no new work or review slot. If the independent part already
+  has approval but no board assignment, it retains that approval through
+  routine polls. It cannot dispatch until the input request clears.
+  Cancellation, expiry or a changed source can still invalidate the work.
 * With project sequences and `COLONYMIND_PROJECT_REPAIR=1`, the first
   reviewer may request a single correction while reporting a concern.
   `repair: part 2` targets the challenged field. Only an independent pair

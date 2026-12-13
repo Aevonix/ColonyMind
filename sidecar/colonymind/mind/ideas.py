@@ -466,7 +466,7 @@ class Ideas:
             return None
 
     def project_current(self, row):
-        return project_execution.current(self, row, self.mind.clock())
+        return project_execution.current(self, row, self.mind.clock(), retain_approval=True)
 
     def lineage(self, row):
         """The ledger sources a started idea's memory entries are bound to, so erasing one erases them: () for any
