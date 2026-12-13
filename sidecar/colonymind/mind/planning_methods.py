@@ -143,8 +143,14 @@ class Methods:
         state = self.review() or {}
         return state["keys"] if state.get("phase") in {"canary", "active"} else []
 
+    @staticmethod
+    def replaceable(state):
+        return (state.get("phase") == "active" and not state.get("reserved")
+                and len(state["rows"]) == state["checked"])
+
     @_safe()
     def consider(self, run, report):
+        """Return the incumbent pilot only if a winning confirmation could not replace it yet."""
         if (not enabled() or self.mind.level != "trusted" or run["version"] != strategy.VERSION
                 or not self.mind.enabled):
             return
@@ -162,8 +168,9 @@ class Methods:
             if METHOD_CRITICAL.intersection(report["reference"]["misses"]):
                 self._retire(current, "retest_failed")
                 return
-            if (current.get("phase") == "canary" or current.get("reserved")
-                    or len(current["rows"]) != current["checked"]):
+            if not self.replaceable(current):
+                if report["decision"] == "advance_in_trials" and run.get("recheck"):
+                    return current["pilot"]
                 return
         elif run["incumbent"]:
             return

@@ -2905,7 +2905,7 @@ class Mind:
             # The deliberated plan before any guidance is appended (affect's note, a recorded view): the
             # identical-plan refusal hashes this, so guidance never makes a repeat look new (map X13).
             context["plan_body"] = candidate.text
-            if context.get("planning_pilot"):
+            if context.get("planning_pilot") or context.get("planning_evidence"):
                 context["body"] += "\nReport separate finding: and evidence: lines with a checkable source."
             if candidate.kind == "task" and self.opinions is not None and not research_plan.replica(context):
                 lines, ids = self.opinions.task_lines(candidate)

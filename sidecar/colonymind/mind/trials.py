@@ -65,6 +65,26 @@ class Trials:
     def _write(self, data):
         self.mind.mind_state.set(KEY, text=json.dumps(data, separators=(",", ":")), now=self.mind.clock())
 
+    def _confirm(self, run, data):
+        history = data["history"]
+        last = history[-1]
+        if (score.confirm(run, last) or not run.get("incumbent") or not data.get("blocked_pilot")
+                or len(history) < 2 or last.get("decision") != "advance_in_trials" or not last.get("recheck")):
+            return
+        # A repeated win can coincide with an outstanding field use. If the
+        # same incumbent is now replaceable, remeasure once on fresh cases.
+        # Only adjacent wins qualify. Neither report grants field authority.
+        original = history[-2]
+        if (last["recheck"] != original["seed"] or last["seed"] == run["seed"]
+                or any(last.get(k) != original.get(k) for k in ("model", "selection", "palette", "suite"))
+                or last["reference"]["method"] != original["reference"]["method"]
+                or last["challenger"]["method"] != original["challenger"]["method"]):
+            return
+        field = self.methods._read()
+        if (self.methods.replaceable(field) and field["pilot"] == data["blocked_pilot"]
+                and field["model"] == last["model"]):
+            score.confirm(run, original)
+
     def status(self):
         """Only aggregates enter status. The model's suggested methods stay in the experiment."""
         try:
@@ -77,7 +97,7 @@ class Trials:
                 incumbent = keys.get("keys", []) if keys.get("phase") in {"active", "canary"} else []
                 planned = score.campaign("", self.mind.clock(), methods=True, incumbent=incumbent,
                                          transfer=transfer_enabled())
-                score.confirm(planned, data["history"][-1])
+                self._confirm(planned, data)
             return {"calls": run.get("calls", 0), "expected": score.calls(planned), "next": data.get("next"),
                     "planning_method": self.methods.status(),
                     "last": (data.get("history") or [None])[-1], "interruption": data.get("interruption")}
@@ -134,9 +154,13 @@ class Trials:
                 data["reference"] = run[winner]
             data["misses"] = score.feedback(run, report)
             data.pop("interruption", None)
+        data.pop("blocked_pilot", None)
         self._write(data)
         if not reason:
-            self.methods.consider(run, report)
+            blocked = self.methods.consider(run, report)
+            if blocked:
+                data["blocked_pilot"] = blocked
+                self._write(data)
 
     async def _step(self):
         """Persist a reservation first. An interrupted call invalidates this sample instead of being replayed."""
@@ -170,7 +194,7 @@ class Trials:
                                      methods=planning_methods.enabled(), incumbent=self.methods.incumbent(),
                                      transfer=transfer_enabled())
                 if data.get("history") and not data.get("interruption"):
-                    score.confirm(run, data["history"][-1])
+                    self._confirm(run, data)
                 data["active"] = run
             if run["tokens"] + RESERVE > score.BUDGET or run["calls"] >= score.calls(run):
                 self._end(data, now, "budget")

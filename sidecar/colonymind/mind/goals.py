@@ -179,6 +179,7 @@ class Goals:
                 or self.taken(candidate)):
             return None
         proposal = candidate.goal
+        pilot = (candidate.extra or {}).get("planning_pilot")
         horizon_days = int(proposal.get("horizon_days") or DEFAULT_HORIZON_DAYS)
         tasks = int(proposal.get("tasks") or DEFAULT_TASKS)
         topic = candidate.topic or candidate.concern or candidate.title
@@ -190,6 +191,7 @@ class Goals:
             evidence=list(candidate.evidence), concern=candidate.concern, topic=topic,
             success_check=proposal.get("success_check") or {"kind": "steps_done", "count": 2},
             source_type=candidate.source_type, source_id=candidate.source_id, concern_kind="goal",
+            extra={"planning_pilot": pilot} if pilot else None,
             goal={"description": str(proposal.get("description") or candidate.text)[:2000],
                   "horizon_days": horizon_days, "tasks": tasks, "topic": topic,
                   **({goal_continuity.FIELD: proposal[goal_continuity.FIELD]}
@@ -215,6 +217,8 @@ class Goals:
             salience=max(0.8, float(goal.priority or 0.5)), cost=0.2, rationale=f"step {ordinal} of an adopted goal",
             evidence=[f"goal:{goal.id}", *[f"step done: {row.result or row.description}"[:200] for row in done[-3:]]],
             concern=str(context.get("description") or goal.description)[:300], topic=topic, open_ended=True,
+            # Open-ended steps inherit the reporting requirement only. The goal owns the pilot use.
+            extra={"planning_evidence": True} if context.get("planning_pilot") else None,
             concern_kind="goal_step", parent_goal_id=goal.id, source_type="goal", source_id=goal.id)
 
     def _planned_step(self, goal: StoredInitiative, ordinal: int, topic: str) -> Optional[Candidate]:

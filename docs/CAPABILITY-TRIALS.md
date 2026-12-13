@@ -27,6 +27,10 @@ Set `COLONYMIND_RESEARCH_ROLE=planning` to make the existing first-pass research
 - Every method expires after 14 days or 12 uses. An active method can be replaced only by a new winner tested against that incumbent with no pending use. A failed field candidate must change before it can immediately compete again on the same model. Turn off either opt-in switch to suspend all live use.
 - The next designer sees aggregate skill misses, prior selections and field outcome counts or the withdrawal reason. It receives no work descriptions or user records. Read `capability_trials.planning_method` in mind status for phase, use count, checked count, expiry and retirement reason.
 
+An adopted goal carries its trial identity across a restart. Open-ended steps request separate findings and evidence, just like a direct task. The parent accounts for one use. Individual steps receive neither the method nor a new reservation.
+
+A successful confirmation may arrive while the incumbent is still under review. If that same incumbent is active and fully settled by the next regular slot, the challenger can receive one fresh 28-call comparison in that slot. The two prior wins must be adjacent and agree on the tested methods, model and suite. The new comparison must win again. Otherwise the search continues normally. No scheduled critical retest waits for a pending result.
+
 These controls establish a reversible strategy experiment for research planning. Structural receipt checks cannot prove factual correctness or a causal gain on real tasks. The model cannot change code, weights, system settings, authority, or its own scoring rules.
 
 ## Review and extension
