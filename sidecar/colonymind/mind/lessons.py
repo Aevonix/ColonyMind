@@ -1180,8 +1180,8 @@ class Lessons:
         """Every add and supersede of the night through the gate; the ambiguous band in one labelling call.
         A supersession the gate finds only ambiguous against its own target is the replacement it says it is:
         the verified owner evidence already names the lesson it changes, and a second model's "same" must not
-        turn the owner's changed instruction into a witness on the old one (only an identical lesson, the
-        hash, or a same-form paraphrase is a restatement)."""
+        turn the owner's changed instruction into a witness on the old one. Likewise a similarity match
+        cannot override a directly evidenced value change. Exact repeats remain witnesses."""
         from colonymind.memory.learning import LABEL_SCHEMA, LABEL_SYSTEM, LABEL_TASK, Decision, NoveltyGate
         pending = []
         for plan in plans:
@@ -1189,8 +1189,10 @@ class Lessons:
                 continue
             decision, match_text = await self._gate(plan["fields"])
             target = plan.get("target")
-            if (plan["op"] == "supersede" and target is not None and decision.verdict == "ambiguous"
-                    and decision.match == target.id):
+            value_change = (decision.verdict == "repeat" and decision.step == "similarity"
+                            and plan.get("value_change"))
+            if (plan["op"] == "supersede" and target is not None and decision.match == target.id
+                    and (decision.verdict == "ambiguous" or value_change)):
                 decision = Decision("novel", "supersede", target.id, decision.score)
             plan["gate"] = decision
             if decision.verdict == "ambiguous":
@@ -1528,7 +1530,7 @@ class Lessons:
             lines.append("Current lessons (id | status | kind | source | signature | title | when | content):")
             lines += [f"{lesson.id} | {lesson.status} | {lesson.kind} | {lesson.source()} | {lesson.signature} | "
                       f"{lesson.title} | {lesson.when_to_use} | {lesson.content}" for lesson in current]
-        return {"owner": owner, "order": order, "events": events,
+        return {"owner": owner, "order": order, "events": events, "uses": uses,
                 "lessons": {lesson.id: lesson for lesson in current},
                 "text": "\n".join(lines), "newest": newest, "sessions": sessions,
                 "work_coverage": self._work_coverage, "deferred": deferred}
@@ -1612,6 +1614,28 @@ class Lessons:
                 return None
         return sources
 
+    def _value_change(self, target: Lesson, content: str, value: str, quote: Any, cites: Sequence[str],
+                      packet: Mapping[str, Any], judged: Mapping[str, str]) -> bool:
+        """Only the owner correcting the answer that actually received this lesson can defeat similarity."""
+        from .lesson_corrections import replaced_value
+        if target.verified != "owner" or not all(judged.get(label) == "wrong" for label in cites):
+            return False
+        for label in cites:
+            owner = packet["owner"][label]
+            turn = owner.get("reply_turn_id")
+            if not turn or not quoted(quote, owner["text"]):
+                continue
+            labels = packet["order"][owner["session_id"]]
+            pos = labels.index(label)
+            if not pos or not replaced_value(target.content, content, value, reply=owner["reply"],
+                                          quote=quote, message=owner["text"]):
+                continue
+            for row in packet.get("uses", {}).get(owner["session_id"], []):
+                if (isinstance(row.context, dict) and row.context.get("turn_id") == turn
+                        and target.id in lesson_ids_of(row) and self._served(row, labels, packet) == labels[pos - 1]):
+                    return True
+        return False
+
     def _validate(self, op: Any, packet: Mapping[str, Any],
                   judged: Mapping[str, str]) -> Tuple[Optional[Dict[str, Any]], str]:
         """One operation checked against the packet and the checked verdicts (``_verdicts``); ``(plan, "")``
@@ -1676,8 +1700,12 @@ class Lessons:
         if corrected and not any(_folded(corrected) in _folded(packet["owner"][label]["text"])
                                  for label in owner_labels):
             corrected = ""
-        return {"op": kind, "target": target, "cites": cites, "verified": strongest, "corrected_value": corrected,
-                "fields": {"signature": signature, "kind": lesson_kind, **values}}, ""
+        plan = {"op": kind, "target": target, "cites": cites, "verified": strongest, "corrected_value": corrected,
+                "fields": {"signature": signature, "kind": lesson_kind, **values}}
+        if target is not None and corrected and self._value_change(
+                target, values["content"], corrected, op.get("quote"), cites, packet, judged):
+            plan["value_change"] = True
+        return plan, ""
 
     def _lineage(self, cites: Sequence[str], packet: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
         """(evidence refs, lineage turn ids) of the cited items: the owner turns, and each result's
