@@ -144,9 +144,13 @@ def blocker(text, kind):
             "before using either deliverable.")
 
 
-def packet(text, reports):
+def packet(text, reports, *, released=None):
     """A concern withholds the drafts. Only the owner sees the next decision."""
     review = lines(reports[-1])
     if review["status"] == "concern":
         return f"{text}\n\nReview needs a decision. {review['reason']}\nOwner question or next step: {review['next']}"
-    return "\n\n".join([text, *reports[:-1], "Review: " + review["reason"], "Owner next step: " + review["next"]])
+    parts = [*reports[:-1], "Review: " + review["reason"], "Owner next step: " + review["next"]]
+    packet = "\n\n".join([text, *parts])
+    if released is not None:
+        released.extend(parts)
+    return packet

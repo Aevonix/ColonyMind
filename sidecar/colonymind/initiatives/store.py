@@ -519,7 +519,7 @@ class InitiativeStore:
 
         return self.get(initiative_id), "created"
 
-    def ideas_page(self, limit: int, cursor: Optional[str] = None):
+    def ideas_page(self, limit: int, cursor: Optional[str] = None, *, owner_projects=False):
         """Positive eligibility: only the tick's source-validated owner offers.
 
         Cursors bind an offset to the current ordered catalog. Changes refuse
@@ -527,6 +527,9 @@ class InitiativeStore:
         """
         engine = getattr(self, "_ideas", None)
         rows = engine.catalog() if engine else []
+        if engine and owner_projects:
+            from colonymind.mind import project_cards
+            rows = project_cards.recent(engine) + rows
         fingerprint = hashlib.sha256(json.dumps([r.id for r in rows]).encode()).hexdigest()[:24]
         offset = 0
         if cursor is not None:

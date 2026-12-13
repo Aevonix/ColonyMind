@@ -6196,6 +6196,9 @@ async def list_initiatives(
     if contract == 2:
         from colonymind.mind.ideas_build import owner_action
         owner_action(request)
+        from colonymind.mind import project_cards
+        if project_cards.enabled():
+            await refuse_hand_session(request)
         return _ideas_catalog_v2(limit, cursor)
 
     initiatives = _initiative_store.list(
@@ -6222,7 +6225,8 @@ def _ideas_v2_card(row, state: Optional[str]) -> Optional[dict]:
     engine = getattr(_initiative_store, "_ideas", None)
     if engine is None or not engine.valid(row):
         return None
-    return engine.card(row)
+    from colonymind.mind import project_cards
+    return project_cards.project(engine, row, detail=False)
 
 
 def _ideas_catalog_v2(limit: int, cursor: Optional[str]) -> dict:
@@ -6230,7 +6234,7 @@ def _ideas_catalog_v2(limit: int, cursor: Optional[str]) -> dict:
     from colonymind.mind.ideas_presentation import KINDS
     for take in range(min(limit, 6), 0, -1):
         try:
-            rows, next_cursor, has_built = _initiative_store.ideas_page(take, cursor)
+            rows, next_cursor, has_built = _initiative_store.ideas_page(take, cursor, owner_projects=True)
         except ValueError as exc:
             raise HTTPException(422, detail=str(exc)) from exc
         cards = [card for row in rows if (card := _ideas_v2_card(row, None)) is not None]
@@ -6265,6 +6269,9 @@ async def list_ideas(limit: int = Query(50, ge=1, le=1000),
     from colonymind.mind.ideas_build import owner_action
     owner_action(request)
     if contract == 2:
+        from colonymind.mind import project_cards
+        if project_cards.enabled():
+            await refuse_hand_session(request)
         return _ideas_catalog_v2(limit, cursor)
     try:
         rows, next_cursor, has_built = _initiative_store.ideas_page(limit, cursor)
@@ -6370,7 +6377,10 @@ async def get_initiative(initiative_id: str, contract: Optional[int] = Query(Non
         if engine is None or not engine.valid(initiative, accepted=bool(initiative.context.get("idea", {}).get("execution"))):
             raise HTTPException(404, "Idea not found")
         if contract == 2:
-            card = engine.card(initiative)
+            from colonymind.mind import project_cards
+            if project_cards.private(initiative):
+                await refuse_hand_session(request)
+            card = project_cards.project(engine, initiative, detail=True)
             if len(json.dumps({"card": card}, ensure_ascii=True).encode()) > IDEAS_V2_BUDGET:
                 raise HTTPException(507, "idea_card_exceeds_relay_budget")
             return {"card": card}

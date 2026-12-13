@@ -394,7 +394,7 @@ def _input_request(ideas, plan, steps, index, task):
             and _payload(ideas, plan, now, steps) is not None)
 
 
-def packet(ideas, plan):
+def packet(ideas, plan, *, released=None):
     """Include the supported deliverable on its original private card only."""
     from .ideas import digest
 
@@ -446,7 +446,7 @@ def packet(ideas, plan):
             return f"{text}\n\n{reports[0]}"
         if (history.edit or idea.get(repair.RESUMED)) and sequence.lines(reports[-1])["status"] == "consistent":
             text += "\n\nProvisional private drafts. Check the facts against the source records before use."
-        return sequence.packet(text, reports)
+        return sequence.packet(text, reports, released=released)
     except Exception:
         return text
 

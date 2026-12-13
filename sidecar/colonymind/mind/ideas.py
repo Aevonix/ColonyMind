@@ -402,7 +402,7 @@ class Ideas:
         return sorted([r for r in self.rows() if not r.context["idea"].get("execution") and not started(r)
                        and self.valid(r)], key=lambda r: (-r.priority, r.id))[:MAX_CARDS]
 
-    def card(self, row):
+    def card(self, row, *, released=None):
         payload = self.open(row.context["idea"]["private"])
         execution = row.context["idea"].get("execution") or {}
         state = execution.get("status") if execution.get("taskId") else None
@@ -423,7 +423,7 @@ class Ideas:
                 **({k: execution[k] for k in ("executionId", "taskId") if k in execution} if execution.get("taskId") else {}),
                 **({"result": self.open(execution["result_ref"])} if execution.get("result_ref") else {}),
                 # A started idea's result is what its task reported.
-                **({"result": {"packet": project_execution.packet(self, row)}}
+                **({"result": {"packet": project_execution.packet(self, row, released=released)}}
                    if started(row) and row.status == "done" and row.result else {})}
 
     def start(self, row, now):

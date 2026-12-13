@@ -42,8 +42,11 @@ def associate(ideas, cards: list[FeedEvidence]) -> dict:
                 seen[key] = ideas.source_current(source, at, fresh=fresh)
             return seen[key]
 
+        from . import project_cards
         for row in ideas.rows():
             try:
+                if project_cards.private(row):
+                    continue
                 if not ideas.valid(row, now=now, current=current) or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", row.id) is None:
                     continue
                 payload = ideas.open(row.context["idea"]["private"])

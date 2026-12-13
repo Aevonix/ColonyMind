@@ -298,3 +298,24 @@ proceed immediately. The window has no effect on dated items, reminders
 from the duty drive, unscoped work or commitments already acted on.
 Restarting or editing a commitment leaves its original clock in place.
 See `tests/test_project_window.py` for the timing and contention cases.
+
+## Reading a reviewed project in Ideas
+
+Set `COLONYMIND_PROJECT_RESULTS=1` to include recent private project pairs
+in the authenticated owner's contract 2 catalog. The default is off. A
+catalog entry has a title and summary. Opening it returns both drafts,
+the review reason and the owner's next step as fixed items. Each item
+comes from the ordinary private packet after the current source,
+receipt and joint review checks. These drafts are provisional. A reviewer
+can miss a mistake.
+
+The latest six eligible results precede ordinary proposals, within the
+existing six-card page size. Selection checks up to eighteen projects
+from the last five hundred completed stages and stops at each plan's
+deadline. A withdrawn source, a disputed receipt or a review concern
+withholds the items. Discovery still sees only passive proposals. Started
+private projects are excluded from new feed associations in this mode.
+No message, approval, external share or completion of an obligation
+is produced by the read. Disabling the option restores the original
+rendering, including the underlying owner-only packet on a direct read.
+See `tests/test_project_cards.py` for offline API exercises.
