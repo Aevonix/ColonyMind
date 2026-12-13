@@ -269,6 +269,27 @@ def reported_tokens(report: Any) -> Tuple[Optional[int], Optional[int]]:
     return given, output
 
 
+def _reported_total(counts: Mapping[str, int]) -> int:
+    return counts.get("total_tokens") or counts.get("prompt_tokens", 0) + counts.get("completion_tokens", 0)
+
+
+def add_function_usage(total: Dict[str, int], report: Any) -> None:
+    """Merge one attempt without losing a partial report when only the other side supplied a total.
+
+    Preserve positive reported totals. Use the reported components for a missing total only,
+    without adding any cached or reasoning breakdown again. Never infer missing components.
+    """
+    if not isinstance(report, Mapping):
+        return
+    counts = {key: report[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+              if type(report.get(key)) is int and report[key] > 0}
+    if "total_tokens" in total or "total_tokens" in counts:
+        total["total_tokens"] = _reported_total(total) + _reported_total(counts)
+    for key in ("prompt_tokens", "completion_tokens"):
+        if key in counts:
+            total[key] = total.get(key, 0) + counts[key]
+
+
 def function_usage(outcome: Any) -> Dict[str, int]:
     """What one function call used by its endpoints' own reports, summed over every attempt: a router response's
     ``usage`` plus its ``prior_usage`` (the attempts that failed before it), or the ``usage`` the router puts on the
@@ -277,19 +298,14 @@ def function_usage(outcome: Any) -> Dict[str, int]:
     for an error the router never reached an endpoint for."""
     total: Dict[str, int] = {}
     for report in (getattr(outcome, "usage", None), getattr(outcome, "prior_usage", None)):
-        if isinstance(report, Mapping):
-            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                count = report.get(key)
-                if type(count) is int and count > 0:
-                    total[key] = total.get(key, 0) + count
+        add_function_usage(total, report)
     return total
 
 
 def charged_tokens(outcome: Any) -> int:
     """The tokens to charge a budget for one function call (``function_usage``): the reported total, else prompt plus
     completion; 0 when nothing was reported."""
-    used = function_usage(outcome)
-    return used.get("total_tokens") or used.get("prompt_tokens", 0) + used.get("completion_tokens", 0)
+    return _reported_total(function_usage(outcome))
 
 
 def _named_directory() -> Optional[str]:
