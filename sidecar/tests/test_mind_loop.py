@@ -45,6 +45,13 @@ CLOCK_START = (0, 12, 0)     # Monday 12:00 UTC: the weekday and time of day eve
 _PINNED = [False]
 
 
+@pytest.fixture(params=[False, True], ids=["legacy", "strict"])
+def strict_verification(request, monkeypatch):
+    """Exercise both policies independently of the host profile."""
+    monkeypatch.setenv("COLONYMIND_OBJECTIVE_VERIFICATION", "1" if request.param else "0")
+    return request.param
+
+
 @pytest.fixture(autouse=True)
 def pinned_clock(monkeypatch):
     """Start the wall clock of every test here at the next Monday 12:00 UTC, whatever the suite runs.
@@ -284,9 +291,8 @@ async def test_commitment_becomes_one_task_and_its_outcome_is_recalled(fx):
         assert needle in why["sentence"], why["sentence"]
 
 
-async def test_body_report_closes_the_commitment_and_the_check_stays_honest(fx):
-    """The worker cannot certify its own delivery: with the row still open when the body reports
-    done, the check cannot run (verified none), and the mind closes the row in the body's name."""
+async def test_body_report_closes_the_commitment_and_the_check_stays_honest(strict_verification, fx):
+    """A body report closes a legacy commitment. Strict verification waits for its owner."""
     created = fx.commitments.create(person_id=OWNER, description="send the vendor the quote",
                                     due_at=(fx.now + timedelta(minutes=5)).isoformat())
     fx.shift(hours=1)
@@ -296,9 +302,20 @@ async def test_body_report_closes_the_commitment_and_the_check_stays_honest(fx):
     done = fx.mind.outcomes.record(item["id"], status="done", hermes_ref="kanban:t9", summary="quote sent")
     assert done.outcome == "done" and done.verified == "none" and "check" not in done.result_metadata
     row = fx.commitments.get(created["id"])
+    if strict_verification:
+        assert row["status"] == "overdue" and "resolution" not in (row.get("metadata") or {})
+        assert done.result_metadata["objective"]["assessment"] == "missing"
+        assert fx.expectations.store.get(done.expectation_id).outcome == "pending"
+        assert await fx.mind.outcomes.recheck(fx.now) == 0
+        row = fx.commitments.resolve(created["id"], resolved_by="owner")
+        assert await fx.mind.outcomes.recheck(fx.now) == 1
+        assert fx.store.get(done.id).result_metadata["objective"]["assessment"] == "confirmed"
     assert row["status"] == "fulfilled"
     resolution = row["metadata"]["resolution"]
-    assert resolution["by"] == "body" and resolution["outcome"] == "done" and item["id"] in resolution["note"]
+    if strict_verification:
+        assert resolution["by"] == "owner" and resolution["outcome"] == "done"
+    else:
+        assert resolution["by"] == "body" and resolution["outcome"] == "done" and item["id"] in resolution["note"]
     assert fx.expectations.store.get(fx.store.get(item["id"]).expectation_id).outcome == "hit"
     # Reporting the same outcome again neither reopens nor re-resolves the row.
     again = fx.mind.outcomes.record(item["id"], status="done", hermes_ref="kanban:t9", summary="quote sent")

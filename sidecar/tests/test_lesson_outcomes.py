@@ -9,6 +9,7 @@ from colonymind.mind import lesson_outcomes
 from lesson_support import vectors_settled
 from test_mind_lessons import admit, candidate, fields, task
 from test_mind_lessons import embedder, fx, pinned_clock  # noqa: F401  (pytest fixtures)
+from test_mind_loop import strict_verification  # noqa: F401  (pytest fixtures)
 
 
 QUESTION = "Which identifier should the purchase from chat carry?"
@@ -29,7 +30,7 @@ async def chosen(fx):
     return (await fx.mind.lessons.turn_lesson(QUESTION, session_id="local", record=False))[1]
 
 
-async def test_repeated_success_survives_restart_and_yields_to_new_evidence(fx, embedder):
+async def test_repeated_success_survives_restart_and_yields_to_new_evidence(strict_verification, fx, embedder):
     first, second = await competing(fx)
     assert await chosen(fx) == [second.id]
     # Duplicating a lesson id on one task or reporting a result without a
@@ -39,6 +40,12 @@ async def test_repeated_success_survives_restart_and_yields_to_new_evidence(fx, 
     assert fx.mind.lessons.tally()[first.id] == {"wins": 1, "losses": 0, "uses": 1, "applied": 2}
     assert await chosen(fx) == [second.id]
     checked = task(fx, 3, lesson_ids=[first.id], outcome="done", verified="check", check=CHECK, passed=True)
+    if strict_verification:
+        assert fx.mind.lessons.use_result(checked) is None
+        assert fx.mind.lessons.tally()[first.id] == {"wins": 1, "losses": 0, "uses": 1, "applied": 3}
+        assert await chosen(fx) == [second.id]
+        checked = fx.mind.outcomes.rate(checked.id, "useful")
+        assert fx.mind.lessons.use_result(checked) == "win"
     fx.restart()
     with patch.object(fx.store, "lesson_rows", wraps=fx.store.lesson_rows) as read:
         assert await chosen(fx) == [first.id]
@@ -49,7 +56,7 @@ async def test_repeated_success_survives_restart_and_yields_to_new_evidence(fx, 
     updated = fx.mind.outcomes.rate(checked.id, "wrong")
     assert fx.mind.lessons.use_result(updated) == "loss"
     assert await chosen(fx) == [second.id]
-    assert len(embedder.queries) == 5
+    assert len(embedder.queries) == (6 if strict_verification else 5)
 
 
 async def test_newer_instructions_close_the_old_version_and_do_not_inherit_its_wins(fx, embedder):

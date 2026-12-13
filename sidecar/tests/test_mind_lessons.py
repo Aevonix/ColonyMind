@@ -26,7 +26,7 @@ from colonymind.vector.indexes import EmbeddingIdentity
 from colonymind.api.routers import mind as mind_router
 from colonymind.mind import lessons as lessons_module
 from colonymind.mind.lessons import TASK_HEADING, Lesson
-from test_mind_loop import OWNER, Fixture, pinned_clock  # noqa: F401  (pinned_clock: autouse pytest fixture)
+from test_mind_loop import OWNER, Fixture, pinned_clock, strict_verification  # noqa: F401  (pytest fixtures)
 
 # -- a stub embedding pipeline (lesson selection is by meaning): vectors by concept ------------------------
 
@@ -203,7 +203,7 @@ def test_admitting_the_same_lesson_twice_is_one_lesson(fx):
     assert len(fx.mind.lessons.all(include_closed=True)) == 1
 
 
-def test_only_verified_uses_count_and_a_result_field_check_is_not_verification(fx):
+def test_only_verified_uses_count_and_a_result_field_check_is_not_verification(strict_verification, fx):
     """A worker's completion summary with no check and no owner verdict produces no lesson win (M9 acceptance),
     and neither does a ``result_field`` check: it reads only the worker's own report (F4)."""
     lessons = fx.mind.lessons
@@ -220,12 +220,20 @@ def test_only_verified_uses_count_and_a_result_field_check_is_not_verification(f
     failed_bare = task(fx, 6, lesson_ids=ids, outcome="failed", verified="none")
     owner_wrong = task(fx, 7, lesson_ids=ids, outcome="done", verified="owner", verdict="wrong")
     assert lessons.verified_source(summary_only) == "none" and lessons.verified_source(self_checked) == "none"
-    assert lessons.verified_source(checked) == "check" and lessons.verified_source(owner_useful) == "owner"
+    if strict_verification:
+        assert lessons.verified_source(checked) == "none" and lessons.verified_source(owner_useful) == "owner"
+    else:
+        assert lessons.verified_source(checked) == "check" and lessons.verified_source(owner_useful) == "owner"
     assert lessons.verified_source(hermes) == "hermes_failure"
-    assert [lessons.use_result(row) for row in (summary_only, self_checked, owner_useful, checked, hermes,
-                                                failed_bare, owner_wrong)] == [
-        None, None, "win", "win", "loss", None, "loss"]
-    assert lessons.tally(fx.now) == {lesson.id: {"uses": 4, "wins": 2, "losses": 2, "applied": 7}}
+    results = [lessons.use_result(row) for row in (summary_only, self_checked, owner_useful, checked,
+                                                   hermes, failed_bare, owner_wrong)]
+    if strict_verification:
+        # The synthetic check has no independently observed commitment resolution.
+        assert results == [None, None, "win", None, "loss", None, "loss"]
+        assert lessons.tally(fx.now) == {lesson.id: {"uses": 3, "wins": 1, "losses": 2, "applied": 7}}
+    else:
+        assert results == [None, None, "win", "win", "loss", None, "loss"]
+        assert lessons.tally(fx.now) == {lesson.id: {"uses": 4, "wins": 2, "losses": 2, "applied": 7}}
     # Rows older than the tally window no longer count.
     fx.shift(days=91)
     assert lessons.tally(fx.now) == {}

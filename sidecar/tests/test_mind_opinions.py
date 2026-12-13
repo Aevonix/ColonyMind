@@ -17,7 +17,7 @@ from colonymind.mind.drives import slug
 from colonymind.mind.opinions import CONTEXT_CHARS, CUE_LINE, STANDING, Opinions
 from colonymind.mind.rank import Candidate
 from colonymind.self_model.judgments import Proposal
-from test_mind_loop import OWNER, Fixture, pinned_clock  # noqa: F401  (pinned_clock: autouse pytest fixture)
+from test_mind_loop import OWNER, Fixture, pinned_clock, strict_verification  # noqa: F401  (pytest fixtures)
 
 TOPIC = "bee dances"
 SIGNATURE = f"research:{slug(TOPIC)}"
@@ -96,18 +96,26 @@ async def test_a_fourth_failure_agrees_and_changes_nothing(fx):
     assert approach(fx)["id"] == head["id"]
 
 
-async def test_a_verified_success_turns_it_into_prefer_and_an_unverified_one_does_not(fx):
+async def test_a_verified_success_turns_it_into_prefer_and_an_unverified_one_does_not(strict_verification, fx):
     await three_failures(fx)
     avoid = approach(fx)
     await attempt(fx, 4, "done", summary="finding: they encode distance in the waggle run.")
     assert approach(fx)["id"] == avoid["id"]                      # unverified: admits nothing
     done = await attempt(fx, 5, "done", summary="finding: the waggle run encodes distance.", check=FINDING_CHECK)
     assert done.verified == "check" and done.result_metadata["check"]["passed"] is True
+    if strict_verification:
+        assert done.result_metadata["objective"]["assessment"] == "reported"
+        assert approach(fx)["id"] == avoid["id"]
+        item = fx.commitments.create(OWNER, "Verify the distance finding")
+        fx.commitments.resolve(item["id"], resolved_by="owner")
+        check = {"kind": "commitment_resolved", "commitment_id": item["id"]}
+        done = await attempt(fx, 6, "done", summary="Distance finding verified.", check=check)
+        assert done.result_metadata["objective"]["assessment"] == "confirmed"
     prefer = approach(fx)
     assert prefer["id"] != avoid["id"] and prefer["supersedes"] == avoid["id"]
     assert prefer["stance_class"] == "prefer" and f"attempt {done.id} succeeded (check)" in prefer["stance"]
     assert prefer["revise_if"] == "Three failures in a row at this work."
-    row = await fx.mind._form(candidate(6), 0.9, fx.now)
+    row = await fx.mind._form(candidate(7 if strict_verification else 6), 0.9, fx.now)
     assert row.context["opinion_ids"] == [prefer["id"]] and "Prefer that approach." in row.context["body"]
 
 
@@ -127,7 +135,7 @@ async def test_a_done_report_whose_check_failed_is_not_a_success(fx):
     assert f"[opinion {avoid['id']}]" in body and "Prefer that approach." not in body
 
 
-async def test_a_failed_check_is_a_failure_in_the_run(fx):
+async def test_a_failed_check_is_a_failure_in_the_run(strict_verification, fx):
     await attempt(fx, 1, "failed", error="the archive site timed out")
     await attempt(fx, 2, "failed", error="the archive site timed out again")
     missed = await attempt(fx, 3, "done", check=FINDING_CHECK, summary="nothing was found, the mirror was empty.")
@@ -137,10 +145,14 @@ async def test_a_failed_check_is_a_failure_in_the_run(fx):
     [premise] = [p for p in head["premises"] if p["ref"] == f"intention:{missed.id}"]
     assert premise["text"].startswith("failed: check failed: nothing was found")
     await attempt(fx, 4, "done", check=FINDING_CHECK, summary="finding: the waggle run encodes distance.")
+    if strict_verification:
+        assert approach(fx)["id"] == head["id"]
+        checked = await attempt(fx, 5, "done", verified="owner", by="owner", summary="Distance finding confirmed.")
+        assert checked.result_metadata["objective"]["basis"] == "owner"
     prefer = approach(fx)
     assert prefer["stance_class"] == "prefer" and prefer["supersedes"] == head["id"]
     # Three misses in a row at the preferred work turn it back into avoid.
-    for n in (5, 6, 7):
+    for n in ((6, 7, 8) if strict_verification else (5, 6, 7)):
         await attempt(fx, n, "done", check=FINDING_CHECK, summary=f"still nothing, run {n}.")
     again = approach(fx)
     assert again["stance_class"] == "avoid" and again["supersedes"] == prefer["id"]
