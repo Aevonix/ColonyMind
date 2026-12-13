@@ -319,3 +319,19 @@ No message, approval, external share or completion of an obligation
 is produced by the read. Disabling the option restores the original
 rendering, including the underlying owner-only packet on a direct read.
 See `tests/test_project_cards.py` for offline API exercises.
+
+The same option includes a read-only **Input needed** entry for a
+typed board request when the other independent draft has a distinct
+verified receipt. The recent scan includes dispatched and completed
+stages within the same limits. The catalog shows no record or board
+reference. In owner detail, compare the original commitment with the
+request on the private board. The detail identifies the project, the
+source label, the blocked kind of work and, for a standard board task,
+its ID. Neither worker report nor the worker’s explanation appears.
+
+If you can confirm the missing fact, add it to the task as a comment
+and unblock it on the board. A comment informs the worker. Check the
+later drafts against it yourself. Reading a card cannot unblock a task,
+submit a reply or authorize new work. Resolution, a disputed receipt,
+loss of the underlying evidence or expiry withdraws the guidance.
+See `tests/test_project_wait_card.py`.

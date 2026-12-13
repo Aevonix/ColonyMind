@@ -1,5 +1,7 @@
-"""Opt-in owner reads of reviewed project drafts on the existing Ideas surface."""
+"""Opt-in owner reads of reviewed project drafts and typed input waits on the existing Ideas surface."""
 from __future__ import annotations
+
+import re
 
 from colonymind.config import env_bool
 
@@ -19,6 +21,47 @@ def _eligible(ideas, row):
     return bool(row and private(row) and row.expires_at and row.expires_at > ideas.mind.clock())
 
 
+def _waiting(ideas, plan):
+    """Only one bound input receipt alongside a different, independently verified deliverable."""
+    from colonymind.commitments import project_refs
+    from . import project_sequence as sequence
+    from .ideas import digest
+
+    try:
+        now = ideas.mind.clock()
+        steps = execution._request(plan, now)
+        if not steps or not sequence.independent(steps) or steps[0][1] == steps[1][1]:
+            return None
+        for index in (0, 1):
+            task = ideas.store.get_by_dedup_key(execution.key(plan.id, index))
+            if (not task or task.type != execution.TYPE or task.source_id != plan.id or task.decision != "act"
+                    or task.hermes_kind != "kanban" or task.verified != "hermes_failure"
+                    or not execution._bound_input(plan, task)):
+                continue
+            peer = ideas.store.get_by_dedup_key(execution.key(plan.id, 1 - index))
+            if (not peer or peer.status != "done" or peer.decision != "act"
+                    or peer.hermes_kind != "kanban" or peer.expires_at != plan.expires_at):
+                return None
+            # Reopens the sealed peer, original commitments, assignment, tools and their exact revisions.
+            current = execution._current(ideas, task, now)
+            if not current or task.hermes_ref in current[1].receipts:
+                return None
+            payload, _ = current
+            kind, target = steps[index]
+            quote = payload["quotes"][int(target[1:]) - 1]
+            source, = (s for s in payload["sources"] if s["key"] == quote["sourceId"])
+            row = ideas.mind.commitments.get(source["provider_id"])
+            if source["tool"] != "commitment" or not row or digest(row) != source["revision"]:
+                return None
+            label = project_refs.key(row["description"], row.get("metadata"))
+            if not label:
+                return None
+            item = task.hermes_ref if re.fullmatch(r"t_[0-9a-f]{8}", task.hermes_ref) else ""
+            return label, kind.replace("_", " "), item, target, quote["quote"]
+    except Exception:
+        return None  # No action guidance when a receipt or a source is unavailable.
+
+
 def recent(ideas):
     """Find recent receipts without publishing started work as proposals or changing discovery."""
     from .ideas import MAX_CARDS
@@ -26,17 +69,23 @@ def recent(ideas):
     if not enabled() or not ideas.owner:
         return []
     seen, result = set(), []
-    for stage in ideas.store.intentions(types=[execution.TYPE], recipient=ideas.owner, status=["done"], limit=500):
+    for stage in ideas.store.intentions(types=[execution.TYPE], recipient=ideas.owner,
+                                         status=["done", "dispatched"], limit=500):
         plan = stage.source_id
-        if not plan or plan in seen or stage.dedup_key not in {
-                execution.key(plan, repair.FIRST_REVIEW), execution.key(plan, repair.RECHECK)}:
+        metadata = stage.result_metadata
+        marker = metadata.get(execution.TYPE) if isinstance(metadata, dict) else None
+        wait = stage.outcome == "blocked" and isinstance(marker, dict) and marker.get("input_request")
+        review = stage.status == "done" and stage.dedup_key in {
+            execution.key(plan, repair.FIRST_REVIEW), execution.key(plan, repair.RECHECK)}
+        if not plan or plan in seen or not (wait or review):
             continue
         seen.add(plan)
         row = ideas.store.get(plan)
         if _eligible(ideas, row):
             released = []
-            execution.packet(ideas, row, released=released)
-            if len(released) == 4:
+            if review:
+                execution.packet(ideas, row, released=released)
+            if len(released) == 4 or (wait and _waiting(ideas, row)):
                 result.append(row)
         if len(result) == MAX_CARDS or len(seen) == 3 * MAX_CARDS:
             break
@@ -44,13 +93,30 @@ def recent(ideas):
 
 
 def project(ideas, row, *, detail):
-    """Only project material released by the same sealed joint review on this read."""
+    """Material requires joint review. A wait carries only its original evidence and fixed guidance."""
     if not _eligible(ideas, row):
         return ideas.card(row) if detail or not private(row) else None
     parts = []
     card = ideas.card(row, released=parts)
     if len(parts) != 4:
-        return card if detail else None
+        waiting = _waiting(ideas, row)
+        if not waiting:
+            return card if detail else None
+        project, kind, item, target, quote = waiting
+        card.pop("result", None)
+        card["items"] = []
+        card["content"] = {"title": "Input needed · " + card["content"]["title"],
+                           "summary": "A private draft is blocked. Open the project for the board task."}
+        if detail:
+            ref = f" ({item})" if item else ""
+            card["content"]["detailDescription"] = (
+                f"Open the blocked {kind} task{ref} on the private board. "
+                f"Check its request against {target} below. If you can confirm the missing detail, "
+                "add it as a task comment and unblock that task. Otherwise leave it blocked. "
+                "Both drafts still need review. Check the result against your comment.")
+            card["items"] = [{"id": "original", "selectable": False, "isSelected": True,
+                              "content": {"title": f"{project} · Original commitment {target}", "summary": quote}}]
+        return card
     card["content"] = {"title": card["content"]["title"], "summary": "Two reviewed private drafts are ready to read."}
     if not detail:
         card.pop("result", None)
