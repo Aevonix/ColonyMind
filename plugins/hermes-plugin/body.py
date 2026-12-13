@@ -816,11 +816,23 @@ class Body:
             outcome = "uncertain"
         failed = run_outcome in FAILED_RUN_OUTCOMES or bool(run and run.error)
         summary = (run.summary if run and run.summary else None) or task.result or kb.latest_summary(conn, task.id)
+        error = (run.error if run and run.error else task.last_failure_error) or None
+        # Stock keeps the last failure across a retry. A clean, explicit input request
+        # owns its own reason. Only discard a fallback proved to be the prior run's error.
+        if (error and run and not run.error and task.status == run.status == run_outcome == "blocked"
+                and getattr(task, "block_kind", None) == "needs_input" and run.ended_at
+                and isinstance(run.summary, str) and run.summary.strip()):
+            runs = kb.list_runs(conn, task.id)
+            if len(runs) >= 2 and runs[-1] == run:
+                prior = runs[-2]
+                if (prior.outcome in FAILED_RUN_OUTCOMES and prior.error == error
+                        and prior.ended_at and prior.ended_at <= run.started_at):
+                    error = None
         return {
             "id": intention_id, "hermes_ref": task.id, "hermes_kind": "kanban",
             "status": task.status, "outcome": outcome, "final": final,
             "summary": (summary or "")[:4000] or None,
-            "error": (run.error if run and run.error else task.last_failure_error) or None,
+            "error": error,
             "verified": "hermes_failure" if failed and outcome != "done" else None,
             "run": {"id": run.id, "outcome": run.outcome, "status": run.status, "profile": run.profile,
                     "started_at": _iso(run.started_at), "ended_at": _iso(run.ended_at)} if run else None,
