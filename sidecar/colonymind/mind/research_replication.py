@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from colonymind.config import env_bool
 
-from . import research_identifiers
+from . import research_citations, research_identifiers
 
 ROLE = "research_replication"
 CHECK = "replicate"
@@ -88,6 +88,7 @@ def _identifier(value, *, collection=False):
     if not name or name.startswith("<"):
         return "", None
     if "://" in name or re.match(r"^[\w.-]+\.[a-zA-Z]{2,}(?:[/?#:]|$)", name):
+        name, annotation = research_citations.split_url(name, collection=collection)
         try:
             url = urlsplit(name if "://" in name else "https://" + name)
             if url.username is not None or url.password is not None or url.port == 0:
@@ -97,24 +98,45 @@ def _identifier(value, *, collection=False):
             return "", None
         if url.scheme not in ("https", "http") or "." not in host or any(c.isspace() for c in name):
             return "", None
-        return host, research_identifiers.resolved(host, url.path)
-    record = research_identifiers.record(name, collection=collection)
+        record = research_identifiers.resolved(host, url.path)
+        if annotation is not None:
+            if annotation.startswith("<"):
+                return host, ""
+            explicit = research_citations.explicit(annotation)
+            if explicit is not None:
+                if record is not None and record != explicit:
+                    return host, ""
+                record = explicit
+            elif record is None:
+                title = _key(research_citations.printed_title(annotation))
+                if len(title) < 3 or title in _UNUSABLE:
+                    return host, ""
+                record = title
+        return host, record
+    record = research_citations.explicit(name, collection=collection)
     if record is not None:
         return record, record
     # "Deed #47" and "Deed 47" name one record. Keep numeric IDs after a
     # label, without turning URL fragments or sections of record 13#4 into IDs.
     if not re.search(r"[/\\]|\.\w+\s*#\d+$", name):
         name = re.sub(r"(?<=[^\W\d_])\s*#(?=\d+$)", " ", name)
-    key = _key(re.split("[?#]", name)[0])
-    return ("" if len(key) < 3 or key in _UNUSABLE else key), None
+    key = _key(research_citations.printed_title(re.split("[?#]", name)[0], collection=collection))
+    return ("", None) if len(key) < 3 or key in _UNUSABLE else (key, key)
+
+
+def _keys(identifier, source, alias):
+    """Keep the strict key alongside every collection-only exclusion on both sides."""
+    keys = {source, alias, *_identifier(identifier, collection=True)}
+    # A bare identifier can precede another labeled one in the same note.
+    keys.add(research_identifiers.record(identifier.strip(), collection=True))
+    for item in research_citations.references(identifier.strip()):
+        keys.update(_identifier(item, collection=True))
+    return frozenset(k for k in keys if k)
 
 
 def _prior(evidence):
     identifier = evidence.partition("|")[0].strip()
-    # Collection notes may use a URL followed by prose instead of a pipe.
-    if identifier.lower().startswith(("https://", "http://")):
-        identifier = identifier.split()[0].rstrip(",")
-    return _identifier(identifier, collection=True)
+    return _keys(identifier, *_identifier(identifier))
 
 
 def _source(report, evidence):
@@ -125,7 +147,7 @@ def _source(report, evidence):
         return None
     if _key(locator) in _UNUSABLE | {answer, _key(identifier)} or _key(identifier) == answer:
         return None
-    return (source, alias) if source and alias != "" else None
+    return _keys(identifier, source, alias) if source and alias != "" else None
 
 
 def compare(earlier, claim, report, receipt, *, prior_evidence=()):
@@ -145,10 +167,8 @@ def compare(earlier, claim, report, receipt, *, prior_evidence=()):
     # A repeated citation adds no support. A distinct, well-located one still can.
     # A different host cannot make an existing paper independent, and a
     # different paper cannot override the existing same-host exclusion.
-    prior = [_prior(s) for s in (*claim.sources, *prior_evidence)]
-    used = {key for key, _ in prior}
-    aliases = {alias for _, alias in prior if alias}
-    if not any(key not in used and alias not in aliases for key, alias in right):
+    used = set().union(*(_prior(s) for s in (*claim.sources, *prior_evidence)))
+    if not any(keys.isdisjoint(used) for keys in right):
         return "same_source"
     if first != second:
         return "conflict"

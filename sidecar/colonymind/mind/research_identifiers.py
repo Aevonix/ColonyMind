@@ -99,6 +99,8 @@ def resolved(host, path):
         return _doi(_clean(path.removeprefix("/works/")))
     if host == "api.datacite.org" and path.startswith("/dois/"):
         return _doi(_clean(path.removeprefix("/dois/")))
+    if host == "europepmc.org" and path.lower().startswith("/articles/pmc"):
+        return _index_id("pmcid", path[len("/articles/"):].lower().rstrip("/"))
     if host == "europepmc.org" and path.lower().startswith("/article/med/"):
         return _index_id("pmid", path[len("/article/med/"):].rstrip("/"))
     publisher = re.fullmatch(r"/(?:doi/(?:[a-z]+/)?|articles?/)(10\.[0-9]+/.+)", path, re.I)
