@@ -231,3 +231,12 @@ alone do not establish correctness.
 Use `tests/test_commitment_project_capture.py`, `tests/test_project_sequence.py`
 and `tests/test_project_repair.py` from the sidecar test suite to exercise
 these options, including restart, rollback, budget and stale input cases.
+
+In incremental discovery, a newly captured undated commitment with a
+project ID and a source turn can wait until ten minutes after creation
+for a related item. This gives the joint planner both sources before
+an individual suggestion consumes the first action. Eligible pairs can
+proceed immediately. The window has no effect on dated items, reminders
+from the duty drive, unscoped work or commitments already acted on.
+Restarting or editing a commitment leaves its original clock in place.
+See `tests/test_project_window.py` for the timing and contention cases.

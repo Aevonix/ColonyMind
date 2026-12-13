@@ -8,13 +8,14 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import timedelta
 
-from colonymind.commitments import project_refs
+from colonymind.commitments import project_capture, project_refs
 from colonymind.config import env_bool, env_choice
 from colonymind.util.temporal import parse_utc
 
 from . import idea_discovery as discovery
 from .ideas import digest
 
+SINGLETON_WINDOW = timedelta(minutes=10)
 LOOKAHEAD = timedelta(days=14)
 MAX_AGE = timedelta(days=30)
 TEMPLATE = (
@@ -74,6 +75,32 @@ def groups(rows, owner, now):
         if project:
             grouped[project].append(row)
     return {key: group for key, group in grouped.items() if len(group) >= 2}
+
+
+def ordinary_rows(rows, owner, now):
+    """Give a newly captured undated singleton one short chance to gain a partner.
+
+    Publishing its own offer would consume its action key even if a related
+    commitment arrives on the next turn. The project selector always sees
+    all rows immediately. A competing earlier deadline cannot take fresh
+    project rows along as individual offers. Edits and restarts cannot
+    reset the window.
+    """
+    if not discovery.enabled() or not project_capture.enabled():
+        return rows
+
+    def ready(row):
+        meta = row.get("metadata")
+        if (row.get("source_type") != "cognition" or row.get("due_at") is not None
+                or not isinstance(meta, dict) or not meta.get("project_id")
+                or not isinstance(meta.get("source_turn"), str) or not meta["source_turn"].strip()):
+            return True
+        made = parse_utc(row.get("made_at"))
+        if made is None or not timedelta(0) <= now - made < SINGLETON_WINDOW:
+            return True
+        return eligible_link(row, owner, now) is None
+
+    return [row for row in rows[:discovery.WINDOW] if ready(row)]
 
 
 def current(project, row, owner, now):

@@ -158,16 +158,17 @@ async def discover(ideas, now, meta, *, busy_projects=()):
             ideas.save_meta(meta)
     from . import project_ideas
     groups = project_ideas.groups(rows, ideas.owner, now)
+    ordinary = project_ideas.ordinary_rows(rows, ideas.owner, now)
     for project in busy_projects:
         groups.pop(project, None)
     # The common idle tick performs no extra initiative reads.
     seen = set((meta.get("discovery") or {}).get("seen", ()))
     if not groups and not any(eligibility(row, ideas.owner, now) is None and revision(row) not in seen
-                              for row in rows):
+                              for row in ordinary):
         return None
     covered = ideas.store.covered_commitments({r["id"] for r in rows})
     actions = ideas.store.issued_idea_actions(ideas.owner)
-    batch = select(rows, owner=ideas.owner, now=now, meta=meta, covered=covered, actions=actions)
+    batch = select(ordinary, owner=ideas.owner, now=now, meta=meta, covered=covered, actions=actions)
     if groups:
         batch = project_ideas.choose(groups, owner=ideas.owner, now=now, meta=meta, covered=covered,
                                       actions=actions, ordinary=batch)
