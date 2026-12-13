@@ -179,6 +179,33 @@ def _folded(text: Any) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+def topic_key(topic: Any) -> Optional[str]:
+    """The key for an explicit lesson topic, also used by the behaviour learner."""
+    from .drives import slug
+    if not isinstance(topic, str):
+        return None
+    text = unicodedata.normalize("NFC", _folded(topic))
+    # The shared slug drops non-ASCII letters. Distinguish e.g. two subjects
+    # written in different scripts even when they share the same Latin prefix.
+    if any(not char.isascii() and char.isalnum() for char in text):
+        return "named:" + hashlib.sha256(text.encode()).hexdigest()[:20]
+    key = slug(text)
+    if key in {"topic", "general", "misc", "other", "unknown", "unspecified", "none", "null", "n-a"}:
+        return None
+    return key
+
+
+def _lesson_topic(topic: Any, fields: Mapping[str, str]) -> str:
+    """Unnamed additions can repeat safely. Replacing one requires an explicit target."""
+    key = topic_key(topic)
+    if key:
+        return key
+    # A title like "Correction" can be shared by unrelated lessons. Bind the
+    # fallback to the situation and advice, keeping both out of the signature.
+    pair = json.dumps([fields["when_to_use"], fields["content"]], ensure_ascii=False)
+    return "item:" + hashlib.sha256(pair.encode()).hexdigest()[:20]
+
+
 def quoted(quote: Any, message: Any) -> bool:
     """An exact quotation (typography, case and whitespace aside) of at least ``MIN_QUOTE`` characters."""
     punctuation = str.maketrans("‘’“”", "''\"\"")
@@ -547,7 +574,6 @@ class Lessons:
         lesson the owner's own verdicts taught (the night's replacement of a relay on them takes the owner's class,
         ``topic:<topic>``, and a relay replaces only a relay). The same instruction again is the lesson already there
         (``created`` False), whatever its status."""
-        from .drives import slug
         now = now or self.clock()
         kind = str(fields.get("kind") or "")
         if kind not in KINDS:
@@ -570,7 +596,8 @@ class Lessons:
         from colonymind.secrets.seal import Scope, Staged, map_leaves, seal_text
         stage, scope = Staged(), Scope(contact_id=str(self.owner_id), session_id=SESSION)
         vault = getattr(self.ledger, "vault", None)
-        words = map_leaves({**values, "topic": " ".join(str(fields.get("topic") or "").split()), "note": note},
+        topic = fields.get("topic")
+        words = map_leaves({**values, "topic": " ".join(topic.split()) if isinstance(topic, str) else "", "note": note},
                            lambda text: seal_text(text, scope=scope, vault=vault, stage=stage))
         for name, limit in (("title", TITLE_CHARS), ("when_to_use", WHEN_CHARS), ("content", CONTENT_CHARS),
                             ("note", NOTE_CHARS)):
@@ -578,7 +605,9 @@ class Lessons:
                 raise ValueError(f"{name} is at most {limit} characters, a secret in it counted as its sealed "
                                  "reference")
         values, note = {name: words[name] for name in values}, words["note"]
-        signature = f"{RELAYED_CLASS}{slug(words['topic'] or values['title'])}"
+        # Operators may omit the topic to use the sealed title as the name.
+        unnamed = topic is None or (isinstance(topic, str) and not topic.strip())
+        signature = RELAYED_CLASS + _lesson_topic(values["title"] if unnamed else words["topic"], values)
         folded = self._fold()
         ident = self._ident(folded, signature, kind, values["content"], values["when_to_use"])
         if ident in folded:
@@ -800,8 +829,8 @@ class Lessons:
         text, ids = await producers.read(self._turn, query, lessons, work, session_id=session_id,
                                         record=False, now=now, default=("", []))
         if record and ids and session_id and not session_id.startswith("mind:"):
-            turn_budget.defer_write(self.record_use, session_id=session_id, lesson_ids=ids,
-                                    served=served_key(query), now=now, match_kind="meaning")
+            turn_budget.defer_visible_write("colonymind-lessons", text, self.record_use,
+                session_id=session_id, lesson_ids=ids, served=served_key(query), now=now, match_kind="meaning")
         return text, ids
 
     def record_use(self, *, session_id: str, lesson_ids: Iterable[str], served: str,
@@ -1567,7 +1596,7 @@ class Lessons:
                   judged: Mapping[str, str]) -> Tuple[Optional[Dict[str, Any]], str]:
         """One operation checked against the packet and the checked verdicts (``_verdicts``); ``(plan, "")``
         or ``(None, why)``."""
-        from .drives import failure_signature, slug
+        from .drives import failure_signature
         if not isinstance(op, dict) or op.get("op") not in OPS:
             return None, "unknown operation"
         if op["op"] in {"retire", "supersede"} and op.get("lesson_id") in self.standing_ids():
@@ -1619,10 +1648,7 @@ class Lessons:
                 # relays' class for the owner's class of the same topic.
                 signature = OWNER_CLASS + signature[len(RELAYED_CLASS):]
         elif owner_labels:
-            topic = slug(str(op.get("topic") or "")[:80])
-            if not topic:
-                return None, "an owner lesson names its topic"
-            signature = f"{OWNER_CLASS}{topic}"
+            signature = OWNER_CLASS + _lesson_topic(op.get("topic"), values)
         else:
             row = packet["events"][cites[0]]
             signature = failure_signature(row.to_dict())
@@ -1894,4 +1920,4 @@ __all__ = ["CURRENT", "EXTERNAL_CHECKS", "NOTE_CHARS", "OWNER_CLASS", "RELAYED",
            "RETIRE_RATE", "RETIRE_USES", "SECTION_CHARS", "STATUSES", "TALLY_WINDOW", "TASK_HEADING",
            "TASK_LESSONS",
            "TURN_LESSONS", "VERIFYING_SOURCES", "lesson_id", "lesson_ids_of", "relevance", "relevant",
-           "served_key", "task_signature", "terms"]
+           "served_key", "task_signature", "terms", "topic_key"]

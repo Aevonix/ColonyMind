@@ -434,9 +434,11 @@ class Driver:
             return None
         spec = self.declaration['lesson']
         if spec['source'] == 'owner':
-            from ...mind.lessons import OWNER_CLASS, CURRENT
-            from ...mind.drives import slug
-            topic = OWNER_CLASS + slug(spec['topic'])
+            from ...mind.lessons import OWNER_CLASS, CURRENT, topic_key
+            key = topic_key(spec['topic'])
+            if not key:
+                return None
+            topic = OWNER_CLASS + key
             return next((l for l in self.lessons.all() if l.verified == 'owner'
                          and l.relayed is None and l.signature == topic and l.status in CURRENT), None)
         if spec['source'] == 'relay':

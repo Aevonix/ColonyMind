@@ -133,9 +133,15 @@ class TurnBudget:
         return call in done
 
 
+@dataclass(frozen=True)
+class _VisibleText:
+    section: str
+    text: str
+
+
 _CURRENT: ContextVar[TurnBudget | None] = ContextVar("colonymind_turn_budget", default=None)
 _WRITES: ContextVar[list | None] = ContextVar("colonymind_producer_writes", default=None)
-_SECTION: ContextVar[str | None] = ContextVar("colonymind_write_section", default=None)
+_SECTION: ContextVar[str | _VisibleText | None] = ContextVar("colonymind_write_section", default=None)
 _INHERIT_SECTION = object()
 _PENDING: set[asyncio.Task] = set()
 
@@ -195,12 +201,28 @@ def producer_writes(section=_INHERIT_SECTION):
         _SECTION.reset(section_token)
 
 
+def defer_visible_write(section: str, text: str, call, /, *args, **kwargs) -> None:
+    """Require this complete passage in the final section, even if the block was shortened."""
+    with producer_writes(_VisibleText(section, text)):
+        defer_write(call, *args, **kwargs)
+
+
 def take_writes(sections):
     """Capture accepted producers' writes before the turn clears its proposals."""
     budget = current()
-    visible = {section.id for section in sections}
+    visible = {section.id: section for section in sections}
+
     writes, budget.writes = budget.writes, []
-    return [write for write in writes if write[0] is None or write[0] in visible]
+    accepted = []
+    for key, call, args, kwargs in writes:
+        if isinstance(key, _VisibleText):
+            body = getattr(visible.get(key.section), "body", "")
+            if not key.text or key.text not in (body or ""):
+                continue
+            key = key.section  # Keep the actual passage out of the background job.
+        if key is None or key in visible:
+            accepted.append((key, call, args, kwargs))
+    return accepted
 
 
 async def finish_writes(writes, observation=None) -> None:

@@ -355,7 +355,7 @@ def _mind_stances(query_text: str, *, viewer_contact_id: str, viewer_is_owner: b
 
 
 async def _mind_lessons(query_text: str, *, viewer_is_owner: bool, owner_turn: bool, session_id: str,
-                        task_run: bool = False) -> str:
+                        task_run: bool = False, record: bool = True) -> str:
     """The one lesson most related by meaning to the owner's own turn (architecture 4.8, ``lessons.turn_lesson``),
     or nothing: never for a guest, a recipient packet (session ``mind:<contact>``), a kanban worker's run
     (``task_run``: its task body carries its own lessons), with the mind off or with ``faculties.lessons`` off. The
@@ -368,7 +368,7 @@ async def _mind_lessons(query_text: str, *, viewer_is_owner: bool, owner_turn: b
             or task_run or not session_id or str(session_id).startswith("mind:")):
         return ""
     try:
-        text, _ = await lessons.turn_lesson(query_text, session_id=str(session_id),
+        text, _ = await lessons.turn_lesson(query_text, session_id=str(session_id), record=record,
                                             still=lambda: bool(mind.enabled and lessons.enabled))
         return str(text or "")
     except asyncio.CancelledError:
@@ -379,7 +379,7 @@ async def _mind_lessons(query_text: str, *, viewer_is_owner: bool, owner_turn: b
 
 
 async def _mind_standing(query_text: str, *, viewer_is_owner: bool, owner_turn: bool, session_id: str,
-                         turn_id: str | None = None, task_run: bool = False) -> tuple[str, bool]:
+                         turn_id: str | None = None, task_run: bool = False, record: bool = True) -> tuple[str, bool]:
     """Pinned instructions on eligible owner turns; the serving closure owns their lifecycle."""
     try:
         mind = _mind()
@@ -400,15 +400,17 @@ async def _mind_standing(query_text: str, *, viewer_is_owner: bool, owner_turn: 
                 if text:
                     parts.append(text)
                     last = last or pin.level >= 3
-                    uses.append((lesson.id, pin))
+                    uses.append((lesson.id, pin, text))
             return "\n\n".join(parts), last, uses
 
         text, last, uses = await producers.read(render, default=("", False, []))
         if not mind.enabled or not lessons.enabled or not runtime.enabled:
             return "", False
-        for ident, pin in uses:
-            turn_budget.defer_write(lessons.record_use, session_id=session_id, lesson_ids=[ident],
-                served=served_key(query_text), turn_id=turn_id,
+        if not record:
+            return text, last
+        for ident, pin, passage in uses:
+            turn_budget.defer_visible_write("colonymind-standing-lessons", passage, lessons.record_use,
+                session_id=session_id, lesson_ids=[ident], served=served_key(query_text), turn_id=turn_id,
                 standing={"learner": pin.learner, "level": pin.level, "closure": pin.closure})
         return text, last
     except asyncio.CancelledError:
@@ -2987,15 +2989,19 @@ async def _assembled_lanes(
         sections.append(ContextSection(id='colonymind-stances', title='Your recorded views',
                                        body=stance_text, priority=87))
     # --- What the mind learned (lessons): the owner's own turn only, at most one (architecture 4.8) ---
+    # Internal work can use the owner's instructions. Only an owner turn can earn
+    # a later owner verdict. Legacy direct callers may omit the private-turn field.
+    record_lesson_use = (body.context.session_id != "mind" and not metadata.get("run")
+                         and metadata.get("owner_private_turn") is not False)
     lesson_text = await _mind_lessons(query_text, viewer_is_owner=_viewer_is_owner, owner_turn=_owner_turn,
-                                      session_id=body.context.session_id,
-                                      task_run=bool((body.context.metadata or {}).get("kanban_task")))
+                                      session_id=body.context.session_id, record=record_lesson_use,
+                                      task_run=bool(metadata.get("kanban_task")))
     if lesson_text:
         sections.append(ContextSection(id='colonymind-lessons', title='What you learned',
                                        body=lesson_text, priority=86))
     standing_text, standing_last = await _mind_standing(query_text, viewer_is_owner=_viewer_is_owner,
         owner_turn=_owner_turn, session_id=body.context.session_id, turn_id=body.context.turn_id,
-        task_run=bool((body.context.metadata or {}).get("kanban_task")))
+        task_run=bool(metadata.get("kanban_task")), record=record_lesson_use)
     if standing_text:
         sections.append(ContextSection(id='colonymind-standing-lessons', title='Standing lessons',
                                        body=standing_text, priority=88))

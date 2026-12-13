@@ -928,7 +928,12 @@ erases it together with its evidence.
   that the work was wrong or a verified result that failed; a result nobody
   verified can never be cited; a contact's session is never read. At most six
   operations a night are applied. One current lesson per class and kind: an
-  add that meets one supersedes it.
+  add that meets one supersedes it. Use a consistent, specific topic for a
+  series of owner corrections. Equivalent Unicode forms share a key. For
+  absent or placeholder topics, a digest of the situation and advice keeps
+  unrelated lessons separate. Repeat additions with the same fields converge.
+  Use an explicit target to revise an unnamed lesson. Existing records retain
+  their keys. This change cannot recover earlier overwritten advice.
 - **Use.** A task body and its deliberation carry at most two lessons, those of
   the task's own failure class first (active, then candidate), then active
   lessons related to the work by meaning, most related first (below); the
@@ -943,7 +948,10 @@ erases it together with its evidence.
   The selected lesson appears in a `colonymind-lessons` context section ("What you learned",
   at most 420 characters), which says where it came from and that the owner's
   word in the conversation comes first, and logs one `lesson_use` note for that
-  owner message (named by a key of its words, not the words; `match: meaning`).
+  owner message (keyed by a digest of its words, `match: meaning`). The
+  complete passage must survive assembly in its own section for this credit.
+  Each standing instruction is checked separately. Internal work may receive
+  private instructions without generating an owner feedback event.
   A guest, a kanban worker's run (its body carries its own lessons), a
   recipient packet, the mind switched off or the faculty off gets none.
 - **Selection by meaning** (`P/mind/lesson_match.py`). A lesson's document is
