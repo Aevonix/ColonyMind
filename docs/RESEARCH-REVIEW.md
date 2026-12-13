@@ -73,3 +73,9 @@ The implementation is in `sidecar/colonymind/mind/research_plan.py`, `research_r
 A report can cite a stable research identifier or a supported resolver URL. The comparison also recognizes common DOI, arXiv, PubMed and PubMed Central references, including publisher DOI paths and the arXiv DOI form. Several versions of one preprint count once. ASCII case differences in a DOI do not create a new record. Use a complete identifier with the location after the vertical bar. An earlier collection note can exclude an identifier even if a page reference follows it in prose.
 
 The ordinary web host exclusion still applies. Two links through one resolver cannot independently corroborate a claim, even if the records differ. Distinct explicit identifiers and a separate located source still qualify. These checks use only the identifiers in the reports. They cannot prove that a record exists, link all publication versions, map a PubMed ID to its article DOI, or show that two papers use different data. No source is fetched. A check against an older achievement can withdraw support if its sources now resolve to the same record.
+
+## Inconsistent research outlines
+
+With independent research checks enabled, a proposed curiosity goal with an explicit multi-step outline must pass the ordinary outline checks. A completion count below the number of planned runs can be raised to match a valid outline. The usual task limit and independent-check reservation still apply. An outline with no slot for replication stays provisional.
+
+For other rejected outlines, the current planning attempt counts against the ordinary thought budget. The next eligible attempt gets a short revision note. No worker is dispatched from that rejection and the rejected planning method earns no credit. A goal without a proposed sequence still follows the ordinary open-ended path.

@@ -73,6 +73,33 @@ def from_proposal(candidate, proposal, tasks, check, *, max_tasks=None):
     return result
 
 
+REVISE = "invalid_research_outline"
+REVISION_NOTE = ("The research outline was inconsistent. Give distinct short steps, one per run, "
+                 "with the same count in goal.tasks and the steps_done check.")
+
+
+def for_goal(candidate, proposal, tasks, check, *, max_tasks, may_adopt):
+    """Keep explicit, rejected outlines out of the open-ended goal fallback."""
+    plan = from_proposal(candidate, proposal, tasks, check, max_tasks=max_tasks)
+    steps = proposal.get("steps")
+    if (plan or not may_adopt or not steps or candidate.type != "research" or candidate.parent_goal_id
+            or candidate.drive != "curiosity" or not replication.enabled()):
+        return plan
+    if isinstance(steps, list):
+        count = check.get("count")
+        if len(steps) == tasks == 1 and type(count) is int and check == {"kind": "steps_done", "count": 1}:
+            return plan
+        # Strengthen only a too-small completion count. The ordinary validator
+        # still decides whether the steps fit, and reserves any independent run.
+        if (check.get("kind") == "steps_done" and type(count) is int
+                and 0 < count < len(steps) <= tasks and set(check) == {"kind", "count"}):
+            exact = {"kind": "steps_done", "count": len(steps)}
+            repaired = from_proposal(candidate, proposal, tasks, exact, max_tasks=max_tasks)
+            if repaired:
+                return {"success_check": exact, **repaired}
+    return {REVISE: True}
+
+
 def sequential(plan):
     return isinstance(plan, list) and bool(plan) and all(
         isinstance(item, dict) and item.get("kind") == KIND for item in plan)

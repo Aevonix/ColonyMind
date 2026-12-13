@@ -2698,6 +2698,12 @@ class Mind:
             if shaped.open_ended and not shaped.text:
                 continue  # the tick's one call is spent; the concern waits for the next tick
             if shaped.kind == "goal":
+                if (shaped.goal or {}).get(research_plan.REVISE):
+                    # Spend one ordinary thought, close any pilot reservation and wait for the next eligible tick.
+                    self.trials.methods.bind(candidate, None)
+                    self.concerns.progress(concern.id, progressed=False, note=research_plan.REVISION_NOTE, now=now)
+                    self._charge_unformed(shaped, concern, now)
+                    continue
                 goal_candidate = self.goals.candidate(shaped)
                 if goal_candidate is None:
                     if (shaped.goal or {}).get(goal_continuity.FIELD):

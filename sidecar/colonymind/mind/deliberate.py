@@ -275,7 +275,8 @@ def apply_proposal(candidate: Candidate, concern: Concern, proposal: Dict[str, A
             "success_check": goal_check,
             "horizon_days": max(1, min(max_days, int(horizon) if isinstance(horizon, int) else max_days)),
             "tasks": tasks,
-            **research_plan.from_proposal(candidate, proposal, tasks, goal_check, max_tasks=max_tasks),
+            **research_plan.for_goal(candidate, proposal, tasks, goal_check, max_tasks=max_tasks,
+                                     may_adopt=may_adopt_goal),
         }
     else:
         candidate.kind = "task"
