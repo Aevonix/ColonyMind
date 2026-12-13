@@ -59,8 +59,12 @@ def _request(plan, now=None):
     result = re.findall(r"(?im)^[ \t]*result:[ \t]*([^\n]*)$", summary)
     if len(targets) != 1 or len(result) != 1:
         return None
-    marked = plan.context["idea"].get(sequence.MARKER) == 1
-    return sequence.steps(targets[0], result[0], TEMPLATES, allow_pair=marked and (not now or sequence.enabled()))
+    idea = plan.context["idea"]
+    # Only newly sealed plans can opt into independent execution. A completed
+    # packet can still be read with live scheduling disabled (now is None).
+    return sequence.steps(targets[0], result[0], TEMPLATES,
+                          allow_pair=idea.get(sequence.MARKER) == 1 and (not now or sequence.enabled()),
+                          allow_parallel=idea.get(sequence.PARALLEL) == 1 and (not now or sequence.parallel_enabled()))
 
 
 def _binding(plan, kind, target, tools, dependencies):
@@ -83,21 +87,33 @@ class _History:
 
 
 def _history(ideas, plan, steps, tools, *, through):
-    """Recheck all earlier steps from the store. Never rely on the last worker alone."""
+    """Check dependencies in plan order. Independent workers never see a sibling report."""
     from .ideas import digest
 
     prior = _History({plan.hermes_ref})
-    for index, (kind, target) in enumerate(steps[:through]):
+    parallel = sequence.independent(steps)
+    branch = parallel and through < 2
+    # A sibling may still be working. Check its binding and reserve its receipt
+    # against reuse, without turning its report into a prerequisite or a hint.
+    indices = (1 - through,) if branch else range(through)
+    for index in indices:
+        kind, target = steps[index]
         task = ideas.store.get_by_dedup_key(key(plan.id, index))
+        if branch and through == 0 and task is None:
+            return prior  # The first branch can start before the second has a slot.
+        dependencies = [] if parallel and index < 2 else prior.dependencies
         if (not task or task.type != TYPE or task.source_id != plan.id or task.source_type != plan.type
-                or task.entity_id != ideas.owner or task.status != "done" or task.outcome != "done"
-                or task.verified not in {"check", "owner"} or task.verdict in NEGATIVE or not task.assigned_at
-                or not task.hermes_ref or task.hermes_ref in prior.receipts):
+                or task.entity_id != ideas.owner or task.verdict in NEGATIVE or task.hermes_ref in prior.receipts
+                or task.context.get(TYPE) != _binding(plan, kind, target, tools, dependencies)):
             return None
-        expected = _binding(plan, kind, target, tools, prior.dependencies)
+        if branch and task.status in {"approved", "dispatched"} and not task.outcome:
+            if task.hermes_ref:
+                prior.receipts.add(task.hermes_ref)
+            return prior
         meta = task.result_metadata or {}
         result = meta.get(TYPE, {})
-        if (task.context.get(TYPE) != expected or result.get("assessment") != "supported"
+        if (task.status != "done" or task.outcome != "done" or not task.assigned_at or not task.hermes_ref
+                or task.verified not in {"check", "owner"} or result.get("assessment") != "supported"
                 or meta.get("check", {}).get("passed") is not True):
             return None
         artifact = ideas.open(result["artifact_ref"])
@@ -105,9 +121,11 @@ def _history(ideas, plan, steps, tools, *, through):
         receipt = artifact.get("receipt", task.hermes_ref if len(steps) == 1 else None)
         if artifact["plan"] != plan.id or artifact["work"] != task.id or receipt != task.hermes_ref:
             return None
+        prior.receipts.add(task.hermes_ref)
+        if branch:
+            return prior
         report = artifact["report"]
         prior.dependencies.append(digest([task.id, task.hermes_ref, report]))
-        prior.receipts.add(task.hermes_ref)
         prior.reports.append(report)
         if kind != sequence.REVIEW:
             prior.parts.append({"kind": kind, "target": target, "content": sequence.content(report, TEMPLATES[kind])})
@@ -124,6 +142,7 @@ def _payload(ideas, plan, now, steps):
     if (not payload.get("project") or payload["project"] != idea.get("project_key")
             or digest(payload) != idea["revision"]
             or (len(steps) > 1 and payload.get(sequence.MARKER) != 1)
+            or (sequence.independent(steps) and payload.get(sequence.PARALLEL) != 1)
             or any(int(t[1:]) > len(payload["quotes"]) for k, t in steps if k != sequence.REVIEW)):
         return None
     if not all(ideas.source_current(source, now) for source in payload["sources"]):
@@ -131,8 +150,8 @@ def _payload(ideas, plan, now, steps):
     return payload
 
 
-def advance(ideas, plans, now, busy):
-    """At most one new task per tick. Defer without spending its key if authority says no."""
+def advance(ideas, plans, now, busy, active_keys):
+    """Advance at most one plan this tick. Every branch needs its own decision and slot."""
     from .ideas import digest
 
     mind = ideas.mind
@@ -157,32 +176,48 @@ def advance(ideas, plans, now, busy):
         index = next((i for i in range(len(steps)) if key(plan.id, i) not in existing), None)
         if index is None:
             continue
-        kind, target = steps[index]
-        try:
-            history = _history(ideas, plan, steps, tools, through=index)
-            payload = history and _payload(ideas, plan, now, steps)
-        except Exception:
-            continue  # One unavailable vault record must not stall other work.
-        if not payload:
+        parallel = sequence.independent(steps)
+        occupied = active_keys.get(project)
+        # Only the first branch of this exact plan may share the project.
+        if occupied and not (parallel and index == 1 and occupied == {key(plan.id)}):
             continue
-        title = ("Verify private project deliverables" if kind == sequence.REVIEW
-                 else f"Prepare a private project {kind.replace('_', ' ')}")
-        verdict = mind.authority.decide(kind="task", recipient=ideas.owner, type=TYPE, now=now,
-                                        text=f"{title}\n{payload['content']['summary']}",
-                                        toolsets=mind.policy.worker_toolsets)
-        if verdict.decision != "act":
-            continue
-        binding = _binding(plan, kind, target, tools, history.dependencies)
-        task, created = ideas.store.create_intention(
-            kind="task", type=TYPE, drive="duty", cls=verdict.cls, title=title, recipient=ideas.owner,
-            status="approved", decision="act", decision_reason=verdict.reason, dedup_key=key(plan.id, index),
-            source_type=plan.type, source_id=plan.id, priority=plan.priority, expires_at=plan.expires_at,
-            context={TYPE: binding}, success_check={"kind": TYPE, "version": VERSION}, created_at=now)
-        if created == "created":
-            mind._apply_decision(task, verdict, now, reconsidered=False)
-            ideas.store.update(task.id, expires_at=plan.expires_at)
+        if _admit(ideas, plan, steps, tools, now, index):
             busy.add(project)
+            if parallel and index == 0 and key(plan.id, 1) not in existing:
+                # The first approval now counts against hourly and concurrent
+                # limits. A deferred second branch keeps its key for a later tick.
+                _admit(ideas, plan, steps, tools, now, 1)
             return
+
+
+def _admit(ideas, plan, steps, tools, now, index):
+    mind = ideas.mind
+    kind, target = steps[index]
+    try:
+        history = _history(ideas, plan, steps, tools, through=index)
+        payload = history and _payload(ideas, plan, now, steps)
+    except Exception:
+        return False  # One unavailable vault record must not stall other work.
+    if not payload or not mind.authority.tokens_allowed(now):
+        return False
+    title = ("Verify private project deliverables" if kind == sequence.REVIEW
+             else f"Prepare a private project {kind.replace('_', ' ')}")
+    verdict = mind.authority.decide(kind="task", recipient=ideas.owner, type=TYPE, now=now,
+                                    text=f"{title}\n{payload['content']['summary']}",
+                                    toolsets=mind.policy.worker_toolsets)
+    if verdict.decision != "act":
+        return False
+    binding = _binding(plan, kind, target, tools, history.dependencies)
+    task, created = ideas.store.create_intention(
+        kind="task", type=TYPE, drive="duty", cls=verdict.cls, title=title, recipient=ideas.owner,
+        status="approved", decision="act", decision_reason=verdict.reason, dedup_key=key(plan.id, index),
+        source_type=plan.type, source_id=plan.id, priority=plan.priority, expires_at=plan.expires_at,
+        context={TYPE: binding}, success_check={"kind": TYPE, "version": VERSION}, created_at=now)
+    if created != "created":
+        return False
+    mind._apply_decision(task, verdict, now, reconsidered=False)
+    ideas.store.update(task.id, expires_at=plan.expires_at)
+    return True
 
 
 def _current(ideas, task, now):

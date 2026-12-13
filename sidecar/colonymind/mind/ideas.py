@@ -584,6 +584,7 @@ class Ideas:
                     sources=[{k: v for k, v in s.items() if k not in {"text", "value"}} for s in chosen],
                     action_key=key, expires=expires.isoformat(), generated_at=now.isoformat(),
                     **({project_sequence.MARKER: 1} if sequence else {}),
+                    **({project_sequence.PARALLEL: 1} if sequence and project_sequence.parallel_enabled() else {}),
                     **({"project": project} if project else {}))
 
     def publish(self, offers, sources, now, *, copy_failures=None):
@@ -617,6 +618,8 @@ class Ideas:
                     coverage[project_execution.TYPE] = project_execution.VERSION
                     if payload.get(project_sequence.MARKER):
                         coverage[project_sequence.MARKER] = 1
+                        if payload.get(project_sequence.PARALLEL):
+                            coverage[project_sequence.PARALLEL] = 1
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]
             for row in previous:
                 if row.status == "proposed" and not self.valid(row, now=now):
@@ -855,15 +858,17 @@ class Ideas:
                 self.mind.outcomes.record(row.id, status="expired", summary="the idea's sources are no longer current",
                                           by="mind", implicit_verdict=False)
         if plans and schedule and project_execution.enabled():
+            active_keys = {}
             for task in self.store.intentions(types=[project_execution.TYPE], recipient=self.owner,
                                               status=["approved", "dispatched"], limit=500):
                 active = (task.context or {}).get(project_execution.TYPE) or {}
                 if active.get("project"):
-                    busy_projects.add(active["project"])
+                    active_keys.setdefault(active["project"], set()).add(task.dedup_key)
             try:
-                project_execution.advance(self, plans, now, busy_projects)
+                project_execution.advance(self, plans, now, busy_projects, active_keys)
             except Exception as error:
                 logger.warning("project follow-through held (%s)", type(error).__name__)
+            busy_projects.update(active_keys)
         if retired:
             self.trigger(now)
         if self.queue is not None:

@@ -11,9 +11,12 @@ from test_project_execution import ARTIFACT, PLAN, fx, planned, submit  # noqa: 
 
 FLAG = "COLONYMIND_PROJECT_SEQUENCE"
 PAIR = PLAN + " -> test_plan S2"
+PARALLEL = "COLONYMIND_PROJECT_PARALLEL"
+INDEPENDENT = PLAN + " + test_plan S2"
 BASIS = "basis S1: invoice registration\nbasis S2: invoice totals"
 SECOND = ("result: Totals integrity test\ntest: Load a duplicate invoice and compare the balance.\n"
           "expected: Each invoice contributes exactly once.\nuses: registration entry\n" + BASIS)
+STANDALONE = SECOND.replace("uses: registration entry\n", "")
 REVIEW = ("result: Duplicate handling review\nstatus: consistent\nclaim 1: Match each recorded invoice\n"
           "claim 2: Load a duplicate invoice\nreason: Both checks address double counting.\n"
           "next: Choose a batch to reconcile.\n" + BASIS)
@@ -257,3 +260,199 @@ async def test_changed_predecessor_receipt_before_scheduling_is_not_a_new_bindin
     await fx.mind.ideas.tick(fx.now)
     assert not fx.store.get_by_dedup_key(execution.key(plan.id, 1))
     assert not fx.mind.dispatch()
+
+
+async def branches(fx, monkeypatch):
+    monkeypatch.setenv(PARALLEL, "1")
+    plan, task = await planned(fx, INDEPENDENT)
+    assert " + test_plan S2" in task["body"]
+    await fx.mind.ideas.tick(fx.now)
+    a, b = (fx.store.get_by_dedup_key(execution.key(plan.id, i)) for i in (0, 1))
+    assert a.status == b.status == "approved"
+    assert a.expires_at == b.expires_at == plan.expires_at
+    assert all("dependencies" not in row.context[execution.TYPE] for row in (a, b))
+    tasks = {item["id"]: item for item in fx.mind.dispatch()}
+    assert set(tasks) == {a.id, b.id}
+    assert "checklist for S1" in tasks[a.id]["body"]
+    assert "test plan for S2" in tasks[b.id]["body"]
+    for item in tasks.values():
+        assert "uses:" not in item["body"] and "worksheet" not in item["body"]
+        assert item["recipient"] == OWNER and "No external" in item["body"]
+    return plan, tasks[a.id], tasks[b.id]
+
+
+@pytest.mark.parametrize("first_done,concern", [(0, False), (1, False), (1, True)])
+async def test_both_branches_can_run_before_either_completes(fx, monkeypatch, first_done, concern):
+    plan, a, b = await branches(fx, monkeypatch)
+    tasks = ((a, "A", ARTIFACT), (b, "B", STANDALONE))
+    for item, receipt, _ in tasks:
+        fx.mind.bound(item["id"], receipt)
+        assert fx.store.get(item["id"]).status == "dispatched"
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.mind.dispatch()
+    for i in (first_done, 1 - first_done):
+        fx.restart().ideas._vault = Vault(fx.state, key_store="file")
+        await fx.mind.ideas.tick(fx.now)
+        assert not fx.mind.dispatch() and not fx.store.get_by_dedup_key(execution.key(plan.id, 2))
+        item, receipt, report = tasks[i]
+        row = fx.mind.outcomes.record(item["id"], status="done", summary=report, hermes_ref=receipt)
+        assert row.status == "done"
+        assert ARTIFACT not in card(fx, plan) and STANDALONE not in card(fx, plan)
+    check = await pull(fx)
+    assert "stand on its own" in check["body"]
+    assert check["body"].index("registration entry") < check["body"].index("contributes exactly once")
+    assert len(fx.store.get(check["id"]).context[execution.TYPE]["dependencies"]) == 2
+    report = REVIEW.replace("consistent", "concern") if concern else REVIEW
+    assert submit(fx, check, report, receipt="C").status == "done"
+    packet = card(fx, plan)
+    assert (ARTIFACT in packet) == (STANDALONE in packet) == (not concern)
+    assert "Choose a batch" in packet and "next_private" not in packet
+    monkeypatch.delenv(PARALLEL)
+    assert card(fx, plan) == packet
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.mind.dispatch() and len(fx.store.intentions(types=[execution.TYPE])) == 3
+    assert not fx.store.intentions(kind=["message"])
+    assert all(fx.commitments.get(item["id"])["status"] == "pending" for item in (fx.a, fx.b))
+    fx.mind.outcomes.rate(b["id"], "wrong")
+    assert card(fx, plan) == PLAN.splitlines()[0]
+
+
+@pytest.mark.parametrize("budget", ["concurrent_tasks", "tasks_per_hour"])
+async def test_deferred_branch_gets_its_own_slot_while_first_still_running(fx, monkeypatch, budget):
+    monkeypatch.setenv(PARALLEL, "1")
+    plan, _ = await planned(fx, INDEPENDENT)
+    limits = fx.mind.policy.budgets
+    setattr(limits, budget, 1 if budget == "concurrent_tasks" else 2)
+    await fx.mind.ideas.tick(fx.now)
+    a, = fx.mind.dispatch()
+    fx.mind.bound(a["id"], "A")
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.store.get_by_dedup_key(execution.key(plan.id, 1))
+    setattr(limits, budget, 3)
+    await fx.mind.ideas.tick(fx.now, schedule=False)
+    assert not fx.mind.dispatch()
+    await fx.mind.ideas.tick(fx.now)
+    b, = fx.mind.dispatch()
+    assert "test plan for S2" in b["body"] and "uses:" not in b["body"]
+    assert fx.store.get(a["id"]).status == "dispatched"
+    await fx.mind.ideas.tick(fx.now)
+    assert [item["id"] for item in fx.mind.dispatch()] == [b["id"]]
+    assert len(fx.store.intentions(types=[execution.TYPE])) == 2
+
+
+@pytest.mark.parametrize("change", ["withdraw", "disable", "wrong", "swap", "reused", "failed", "blocked"])
+async def test_adverse_or_stale_sibling_cannot_unlock_review(fx, monkeypatch, change):
+    plan, a, b = await branches(fx, monkeypatch)
+    fx.mind.bound(a["id"], "A")
+    fx.mind.bound(b["id"], "A" if change == "reused" else "B")
+    state = change if change in {"failed", "blocked"} else "done"
+    second = fx.mind.outcomes.record(b["id"], status=state, summary=STANDALONE if state == "done" else "unavailable")
+    if change == "withdraw":
+        fx.commitments.update(fx.b["id"], status="cancelled")
+    elif change == "disable":
+        monkeypatch.delenv(PARALLEL)
+    elif change == "wrong":
+        fx.mind.outcomes.rate(second.id, "wrong")
+    elif change == "swap":
+        fx.store.update(second.id, hermes_ref="replacement")
+    first = fx.mind.outcomes.record(a["id"], status="done", summary=ARTIFACT)
+    assert first.status == "failed"
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.mind.dispatch() and not fx.store.get_by_dedup_key(execution.key(plan.id, 2))
+    assert ARTIFACT not in card(fx, plan) and STANDALONE not in card(fx, plan)
+
+
+@pytest.mark.parametrize("change", ["stale", "swapped", "wrong", "disabled"])
+async def test_independent_review_checks_both_sealed_artifacts_again(fx, monkeypatch, change):
+    plan, a, b = await branches(fx, monkeypatch)
+    second = submit(fx, b, STANDALONE, receipt="B")
+    first = submit(fx, a, ARTIFACT, receipt="A")
+    assert first.status == second.status == "done"
+    check = await pull(fx)
+    if change == "wrong":
+        fx.mind.outcomes.rate(second.id, "wrong")
+    elif change == "stale":
+        fx.store.update(second.id, hermes_ref="replaced")
+    elif change == "disabled":
+        monkeypatch.delenv(PARALLEL)
+    else:
+        fx.store.update(first.id, result_metadata=second.result_metadata)
+    assert not fx.mind.dispatch()
+    assert fx.store.get(check["id"]).status == "cancelled"
+    assert ARTIFACT not in card(fx, plan)
+
+
+async def test_parallel_flag_never_backfills_an_old_plan(fx, monkeypatch):
+    monkeypatch.delenv(PARALLEL, raising=False)
+    _, task = await planned(fx, INDEPENDENT)
+    assert " + test_plan S2" not in task["body"]
+    monkeypatch.setenv(PARALLEL, "1")
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.mind.dispatch() and not fx.store.intentions(types=[execution.TYPE])
+
+
+@pytest.mark.parametrize("report", [
+    INDEPENDENT + " -> draft S2", PAIR + " + draft S2", INDEPENDENT + " + draft S1",
+    INDEPENDENT.replace("test_plan", "checklist"), INDEPENDENT.replace("test_plan", "send"),
+    INDEPENDENT.replace("test_plan S2", "draft S4"), INDEPENDENT.replace("(S2)", "(unknown)"),
+])
+async def test_parallel_parser_rejects_ambiguous_or_unsupported_work(fx, monkeypatch, report):
+    monkeypatch.setenv(PARALLEL, "1")
+    await planned(fx, report)
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.mind.dispatch() and not fx.store.intentions(types=[execution.TYPE])
+
+
+async def test_parallel_flag_keeps_arrow_dependencies(fx, monkeypatch):
+    monkeypatch.setenv(PARALLEL, "1")
+    plan, first = await pair(fx)
+    second = await pull(fx)
+    assert "uses:" in second["body"]
+    assert "registration entry" in second["body"]
+    assert first.status == "done" and ARTIFACT not in card(fx, plan)
+
+
+async def test_branch_queued_after_first_completion_still_gets_no_hint(fx, monkeypatch):
+    monkeypatch.setenv(PARALLEL, "1")
+    plan, _ = await planned(fx, INDEPENDENT)
+    fx.mind.policy.budgets.concurrent_tasks = 1
+    await fx.mind.ideas.tick(fx.now)
+    first, = fx.mind.dispatch()
+    assert submit(fx, first, receipt="A").status == "done"
+    second = await pull(fx)
+    assert "registration entry" not in second["body"] and "uses:" not in second["body"]
+    assert "dependencies" not in fx.store.get(second["id"]).context[execution.TYPE]
+    assert submit(fx, second, STANDALONE, receipt="B").status == "done"
+    assert submit(fx, await pull(fx), REVIEW, receipt="C").status == "done"
+    assert ARTIFACT in card(fx, plan) and STANDALONE in card(fx, plan)
+
+
+async def test_unrelated_active_work_in_same_project_blocks_the_sibling(fx, monkeypatch):
+    monkeypatch.setenv(PARALLEL, "1")
+    plan, _ = await planned(fx, INDEPENDENT)
+    fx.mind.policy.budgets.concurrent_tasks = 1
+    await fx.mind.ideas.tick(fx.now)
+    first, = fx.mind.dispatch()
+    fx.mind.bound(first["id"], "A")
+    fx.mind.policy.budgets.concurrent_tasks = 3
+    other, _ = fx.store.create_intention(
+        kind="task", type=execution.TYPE, drive="duty", cls="owner", title="Other plan",
+        recipient=OWNER, status="approved", decision="act", decision_reason="other project work",
+        dedup_key=execution.key("other"), source_type=plan.type, source_id="other",
+        context={execution.TYPE: {"project": plan.context["idea"]["project_key"]}},
+        expires_at=plan.expires_at, created_at=fx.now)
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.store.get_by_dedup_key(execution.key(plan.id, 1))
+    fx.store.transition(other.id, "cancelled", action="cancelled", at=fx.now)
+    await fx.mind.ideas.tick(fx.now)
+    assert fx.store.get_by_dedup_key(execution.key(plan.id, 1)).status == "approved"
+
+
+async def test_injected_marker_does_not_enable_an_old_sealed_plan(fx, monkeypatch):
+    monkeypatch.delenv(PARALLEL, raising=False)
+    plan, _ = await planned(fx, INDEPENDENT)
+    monkeypatch.setenv(PARALLEL, "1")
+    plan.context["idea"]["project_parallel"] = 1
+    fx.store.update(plan.id, context=plan.context)
+    await fx.mind.ideas.tick(fx.now)
+    assert not fx.mind.dispatch() and not fx.store.intentions(types=[execution.TYPE])

@@ -12,11 +12,18 @@ import re
 from colonymind.config import env_bool
 
 MARKER = "project_sequence"
+PARALLEL = "project_parallel"
 REVIEW = "review"
+INDEPENDENT_REVIEW = (REVIEW, "independent")
 HINT = (
     "Only if a second distinct deliverable depends on the first, you may instead use one line like "
     "'next_private: checklist S1 -> test_plan S2'. Cite both target labels in result. "
     "Both must be achievable with these excerpts. A separate task will check the pair."
+)
+PARALLEL_HINT = (
+    "If two distinct useful deliverables can each be prepared from these excerpts without the other, "
+    "use one line like 'next_private: checklist S1 + test_plan S2'. Cite both targets in result. "
+    "Use -> only for a dependency. A separate task checks both deliverables."
 )
 REVIEW_FIELDS = ("status", "claim 1", "claim 2", "reason", "next")
 
@@ -25,9 +32,20 @@ def enabled():
     return env_bool("COLONYMIND_PROJECT_SEQUENCE")
 
 
-def steps(request, result, templates, *, allow_pair):
+def parallel_enabled():
+    return env_bool("COLONYMIND_PROJECT_PARALLEL")
+
+
+def independent(steps):
+    return len(steps) == 3 and steps[-1] == INDEPENDENT_REVIEW
+
+
+def steps(request, result, templates, *, allow_pair, allow_parallel=False):
     """Reject ambiguous plans in full. A single selection retains its original meaning."""
-    parts = request.split("->")
+    parallel = "+" in request
+    if parallel and (not allow_parallel or "->" in request):
+        return ()
+    parts = request.split("+" if parallel else "->")
     if len(parts) != 1 and not (allow_pair and len(parts) == 2):
         return ()
     selected = []
@@ -41,7 +59,7 @@ def steps(request, result, templates, *, allow_pair):
     if len(selected) == 2:
         if selected[0][0] == selected[1][0]:
             return ()
-        selected.append((REVIEW, "both"))
+        selected.append(INDEPENDENT_REVIEW if parallel else (REVIEW, "both"))
     return tuple(selected)
 
 
@@ -66,9 +84,11 @@ def content(report, template):
 
 def instructions(kind, target, template, prior):
     if kind == REVIEW:
+        relation = ("each can stand on its own" if target == INDEPENDENT_REVIEW[1]
+                    else "the second uses the first correctly")
         return [
             "Challenge both private deliverables. Check whether each is supported by its target "
-            "and the second uses the first correctly. Look for contradictions and missing inputs. "
+            f"and {relation}. Look for contradictions and missing inputs. "
             "Use concern for any gap. Your report goes to the owner for a decision.",
             "result: <review title>", "status: <consistent or concern>",
             "claim 1: <copy a distinctive exact phrase from part 1, at least eight characters>",
