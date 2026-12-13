@@ -67,7 +67,9 @@ def gate_week(at):
 
 def label(row):
     if row.get('outcome') == 'done' and row.get('verified') in {'owner', 'check'}:
-        return 1
+        # A correction can leave the execution marked done and the verifier
+        # marked owner. Withhold success without inventing an execution failure.
+        return None if row.get('verdict') in {'wrong', 'not_useful'} else 1
     if row.get('outcome') in FAILURES[:3] and row.get('verified') in {'owner', 'check', 'hermes_failure'}:
         return 0
     return None
@@ -190,7 +192,7 @@ class Rows:
     def _created(self):
         """The task rows created by now, as ``snapshot`` reads them, before the source check."""
         rows = self.query('SELECT id,type,drive,kind,context,success_check,lesson_ids,parent_goal_id, '
-            'created_at,assigned_at,completed_at,failed_at,cancelled_at,outcome,verified '
+            'created_at,assigned_at,completed_at,failed_at,cancelled_at,outcome,verified,verdict '
             "FROM initiatives WHERE kind='task' ORDER BY created_at,id")
         ratings = {}
         for event in self.query("SELECT initiative_id,timestamp FROM assignment_history WHERE action='rated' "
@@ -416,7 +418,8 @@ class Driver(Cycle):
             checks.extend([Check('retention', self.metrics['brier_gain_lower'] > 0
                                   and lower((previous - truth) ** 2 - loss) >= -1e-12,
                                   'paired Brier gain against .7 and previous closure'),
-                           Check('specificity', lower(controls.mean(axis=0) - loss) > 0,
+                           # Pair before averaging so identical predictions give exactly zero gain.
+                           Check('specificity', lower((controls - loss).mean(axis=0)) > 0,
                                  'paired Brier gain against time-shuffled targets')])
             agree = np.allclose(self.learner.predict(self.store.revisions.state(closure), states)[:, 0],
                                 predicted, rtol=1e-6)

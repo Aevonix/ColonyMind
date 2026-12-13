@@ -87,10 +87,13 @@ class Methods:
             if not reviewed.usable:
                 return "missing_evidence"
         plan = (row.context or {}).get("plan") if row.kind == "goal" else None
-        if research_plan.sequential(plan) and (
-            not goal_continuity.supported(self.mind.store, row) or not research_plan.satisfied(plan, steps)
-        ):
-            return "invalidated_sequence"
+        if research_plan.sequential(plan):
+            if not goal_continuity.supported(self.mind.store, row):
+                return "invalidated_sequence"
+            # A goal can finish all planned steps with a provisional answer
+            # when its budget left no slot for the independent check.
+            if research_plan.conclusion(plan, steps) is None:
+                return "unverified_sequence"
         return "checked"
 
     @_safe()
@@ -109,19 +112,22 @@ class Methods:
         if state.get("reserved") and now >= datetime.fromisoformat(state["reserved"]) + timedelta(minutes=5):
             return self._retire(state, "interrupted")
         checked = 0
+        failure = None
         for ident in state["rows"]:
             result = self._result(self.mind.store.get(ident))
             if result == "pending":
                 break
-            if result != "checked":
-                return self._retire(state, result)
-            checked += 1
-        if checked >= MAX_USES:
+            if result == "checked":
+                checked += 1
+            elif failure is None:
+                failure = result
+        if not failure and checked < state["checked"]:
+            failure = "receipt_changed"
+        if failure or checked >= MAX_USES:
+            # The next proposal sees the count still supported at retirement.
             state["checked"] = checked
-            return self._retire(state, "lease_complete")
+            return self._retire(state, failure or "lease_complete")
         if checked != state["checked"]:
-            if checked < state["checked"]:
-                return self._retire(state, "receipt_changed")
             state.update(checked=checked, phase="active" if checked >= CANARY else "canary")
             self._write(state)
         return state
