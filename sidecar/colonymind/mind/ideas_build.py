@@ -58,10 +58,16 @@ def task_brief(payload, *, offer=False):
         lines.append(f"{optional}. Deliver: {optional_result}")
     evidence = [quote["quote"] for quote in payload.get("quotes", [])]
     if payload.get("project") and offer:
-        from . import project_execution, project_sequence
+        from . import project_execution, project_resume, project_sequence
         evidence = project_execution.evidence(payload)
-        lines.append(project_execution.PLAN_HINT)
-        if payload.get(project_sequence.MARKER) and project_sequence.enabled():
+        resumed = payload.get(project_resume.MARKER)
+        if resumed:
+            lines.append("Reassess the plan from the current records. Only if the evidence now suffices, "
+                         "cite both target labels in result and add this exact line on its own:\n"
+                         f"next_private: {resumed['selection']}\nOtherwise omit it and explain what is missing.")
+        else:
+            lines.append(project_execution.PLAN_HINT)
+        if not resumed and payload.get(project_sequence.MARKER) and project_sequence.enabled():
             lines.append(project_sequence.HINT)
             if payload.get(project_sequence.PARALLEL) and project_sequence.parallel_enabled():
                 lines.append(project_sequence.PARALLEL_HINT)

@@ -34,3 +34,25 @@ These controls establish a reversible strategy experiment for research planning.
 Read `capability_trials` in mind state for active progress, the latest comparison and any interruption. The local `capability_trials:v1` entry retains the last 30 aggregate reports, most recent paired measurements, reference and proposed method. The output rows contain hashes, timing, counts and labels. The full method texts are excluded from the status response and never sent to the ordinary memory or lesson pipelines.
 
 Add a deterministic generator and exact answer in `trial_cases.py`, update the generator version when fixtures change and test the evaluator separately in `tests/test_capability_trials.py`. Keep scheduling and cost accounting in `trials.py` and paired scoring in `trial_score.py`.
+
+## Transfer to new problem structures
+
+With planning methods enabled, set `COLONYMIND_TRIAL_TRANSFER=1` to test
+new candidates on seven familiar skills with different record structures,
+rules and exceptions in the second round. The two arms still see matched
+tasks. The first campaign uses up to 29 calls and a confirmation uses 28.
+The token budget stays the same. Persisted suite and clause identifiers
+keep older comparisons separate from new ones.
+
+The next proposal can use the last three screen comparisons for that
+baseline. Each contains ordered clause IDs and categorical failures by
+skill and arm. No test records, correct answers or second-round scores
+enter the designer prompt. If a proposal repeats a recent choice, a
+bounded local edit can prioritize a clause related to a recurring miss.
+A changed method still has to win both rounds and then confirm on fresh
+cases. The usual field checks and expiry continue to apply. Enabling the
+option does not promote a method.
+
+See `tests/test_trial_transfer.py` for generator checks, scoring, restart
+and feedback isolation. These simulations measure decisions on supplied
+records. Evaluate actual research outcomes separately.

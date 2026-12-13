@@ -27,6 +27,10 @@ def enabled():
     return env_bool("COLONYMIND_CAPABILITY_TRIALS")
 
 
+def transfer_enabled():
+    return planning_methods.enabled() and env_bool("COLONYMIND_TRIAL_TRANSFER")
+
+
 async def evaluate(run, router, charge):
     """One model call. Account for failed attempts, reject route drift and never parse tools."""
     messages = score.request(run)
@@ -66,11 +70,13 @@ class Trials:
         try:
             data = self._read()
             run = data.get("active") or {}
-            planned = run or score.campaign("", self.mind.clock(), methods=planning_methods.enabled())
+            planned = run or score.campaign("", self.mind.clock(), methods=planning_methods.enabled(),
+                                            transfer=transfer_enabled())
             if not run and data.get("history") and not data.get("interruption") and planning_methods.enabled():
                 keys = self.methods._read()
                 incumbent = keys.get("keys", []) if keys.get("phase") in {"active", "canary"} else []
-                planned = score.campaign("", self.mind.clock(), methods=True, incumbent=incumbent)
+                planned = score.campaign("", self.mind.clock(), methods=True, incumbent=incumbent,
+                                         transfer=transfer_enabled())
                 score.confirm(planned, data["history"][-1])
             return {"calls": run.get("calls", 0), "expected": score.calls(planned), "next": data.get("next"),
                     "planning_method": self.methods.status(),
@@ -126,10 +132,7 @@ class Trials:
             winner = "challenger" if report["decision"] == "advance_in_trials" else "reference"
             if run["version"] != strategy.VERSION:
                 data["reference"] = run[winner]
-            data["misses"] = {"by_skill": report[winner]["misses"], "audience": report[winner]["audience"],
-                              "last_experiment": report["decision"]}
-            if run["version"] == strategy.VERSION:
-                data["misses"]["previous_choice"] = run["selected"]
+            data["misses"] = score.feedback(run, report)
             data.pop("interruption", None)
         self._write(data)
         if not reason:
@@ -142,6 +145,7 @@ class Trials:
             data = self._read()
             run = data.get("active")
             if run and (run.get("pending") or not score.supported(run)
+                        or (run.get("suite") and not transfer_enabled())
                         or now >= datetime.fromisoformat(run["expires"])):
                 self._end(data, now, "interrupted_or_expired")
                 return
@@ -158,10 +162,13 @@ class Trials:
                 return
             if not run:
                 feedback = dict(data.get("misses") or {})
+                if feedback.get("suite") and not transfer_enabled():
+                    feedback = {}
                 if planning_methods.enabled():
                     feedback["field"] = self.methods.feedback()
                 run = score.campaign(secrets.token_hex(16), now, data.get("reference", ""), feedback,
-                                     methods=planning_methods.enabled(), incumbent=self.methods.incumbent())
+                                     methods=planning_methods.enabled(), incumbent=self.methods.incumbent(),
+                                     transfer=transfer_enabled())
                 if data.get("history") and not data.get("interruption"):
                     score.confirm(run, data["history"][-1])
                 data["active"] = run
@@ -193,7 +200,8 @@ class Trials:
                 self._end(data, now, type(error).__name__)
                 return
             run.pop("pending")
-            if not self.mind.enabled or not enabled() or run["tokens"] > score.BUDGET:
+            if (not self.mind.enabled or not enabled() or run["tokens"] > score.BUDGET
+                    or (run.get("suite") and not transfer_enabled())):
                 self._end(data, now, "disabled_or_budget")
             elif run["calls"] == score.calls(run):
                 self._end(data, now)

@@ -17,7 +17,7 @@ import re
 from typing import Any
 
 from colonymind.mind.rank import Candidate, rank
-from . import project_execution, project_sequence
+from . import project_execution, project_repair, project_sequence
 from .ideas_copy import PROMPT, RETRY_PROMPT, fallback_copy, named, validate_copy
 from .ideas_presentation import BUILD_STATUS, KINDS, presentation
 
@@ -368,7 +368,11 @@ class Ideas:
             return False
         try:
             current = current or self.source_current  # a caller may share one per-request memo
-            sources = self.open(idea["private"])["sources"]
+            from . import project_resume
+            sealed = self.open(idea["private"])
+            if not project_resume.current(self, row, sealed, now if row.status != "done" else None):
+                return False
+            sources = sealed["sources"]
             # Apply current discovery rules to waiting classic commitment cards.
             # Leave accepted receipts and mixed connector evidence unchanged.
             if row.status in {"proposed", "approved"} and all(s["tool"] == "commitment" for s in sources):
@@ -584,6 +588,7 @@ class Ideas:
                     sources=[{k: v for k, v in s.items() if k not in {"text", "value"}} for s in chosen],
                     action_key=key, expires=expires.isoformat(), generated_at=now.isoformat(),
                     **({project_sequence.MARKER: 1} if sequence else {}),
+                    **({project_repair.MARKER: 1} if sequence and project_repair.enabled() else {}),
                     **({project_sequence.PARALLEL: 1} if sequence and project_sequence.parallel_enabled() else {}),
                     **({"project": project} if project else {}))
 
@@ -618,6 +623,8 @@ class Ideas:
                     coverage[project_execution.TYPE] = project_execution.VERSION
                     if payload.get(project_sequence.MARKER):
                         coverage[project_sequence.MARKER] = 1
+                        if payload.get(project_repair.MARKER):
+                            coverage[project_repair.MARKER] = 1
                         if payload.get(project_sequence.PARALLEL):
                             coverage[project_sequence.PARALLEL] = 1
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]

@@ -164,7 +164,7 @@ next_private: checklist S1 -> test_plan S2
 ```
 
 Both labels must occur in the result and match the sealed evidence.
-Malformed or longer chains start no work. A pair has exactly three tasks.
+Malformed or longer chains start no work. A pair initially has three tasks.
 
 1. Prepare the first deliverable and cite every source.
 2. Prepare the dependent deliverable, quoting the specific earlier content
@@ -194,3 +194,40 @@ the workers. An accepted review can still contain an error.
 
 Run `python -m pytest tests/test_project_sequence.py` from the sidecar
 directory for synthetic end-to-end coverage.
+
+## Optional project capture and continuation
+
+All three options below default to off. They apply to newly captured
+work or new private plans. Installing them does not reclassify a backlog.
+
+* With project ownership and `COLONYMIND_PROJECT_CAPTURE=1`, an explicit
+  project heading, recognized project name or repository link in a fresh
+  direct owner turn can supply a project ID for matching extracted work.
+  The extractor still has to find the work. This step cannot create an
+  obligation or grant permission. A matching task under a heading such
+  as `[project: Orchid]` can inherit the heading. Distinct explicit IDs
+  keep otherwise identical tasks separate. Ambiguity, quoted requests,
+  group turns and unsupported descriptions do not supply a link.
+* With project sequences and `COLONYMIND_PROJECT_PARALLEL=1`, independent
+  parts can use `next_private: checklist S1 + test_plan S2`. Each part
+  needs its own approval and execution slot. Both must finish before the
+  review. Continue to use `->` for a dependency.
+* With project sequences and `COLONYMIND_PROJECT_REPAIR=1`, the first
+  reviewer may request a single correction while reporting a concern.
+  `repair: part 2` targets the challenged field. Only an independent pair
+  also allows `repair: part 1`. Two further worker tasks are possible,
+  one replacement followed by a new joint review. A consistent review
+  must quote a changed fact in the replacement. Another concern ends
+  the attempt. No reviewer can rewrite the plan or grant new authority.
+
+If a detail is missing the reviewer can instead request `repair: await S2`,
+using the relevant source label. One new private plan can start after
+that commitment's description is extended. The original source revisions,
+scope, expiry and other commitments still constrain the work. Regenerated
+reports and the review must cite the added material. Recovered drafts
+carry a warning to verify the facts. Distinct receipts and source excerpts
+alone do not establish correctness.
+
+Use `tests/test_commitment_project_capture.py`, `tests/test_project_sequence.py`
+and `tests/test_project_repair.py` from the sidecar test suite to exercise
+these options, including restart, rollback, budget and stale input cases.

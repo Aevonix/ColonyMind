@@ -7,10 +7,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import timedelta
-from functools import lru_cache
-import os
-import re
 
+from colonymind.commitments import project_refs
 from colonymind.config import env_bool, env_choice
 from colonymind.util.temporal import parse_utc
 
@@ -19,8 +17,6 @@ from .ideas import digest
 
 LOOKAHEAD = timedelta(days=14)
 MAX_AGE = timedelta(days=30)
-LABEL = re.compile(r"\[project:\s*([^\[\]\n]{1,96})\]", re.I)
-REPO = re.compile(r"(?<![\w./-])https://github\.com/([\w.-]+/[\w.-]+)(?=[/?#\s)]|$)", re.I)
 TEMPLATE = (
     "Plan the next project step", "I’ll compare the commitments and identify what can move now.",
     "A cited plan with supported dependencies, open blockers and one concrete next step.",
@@ -49,35 +45,10 @@ def synthesis_context(batch):
     return context
 
 
-@lru_cache(maxsize=1)
-def _names(raw):
-    # Literal names supplied by the operator, never a model's guessed project label.
-    names = {name.strip().casefold() for name in raw.split(",") if 3 <= len(name.strip()) <= 96}
-    return {name: re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])") for name in sorted(names)[:64]}
-
-
 def link(row):
     """A stable project digest, or none on ambiguous or unmarked evidence."""
-    text = row["description"].casefold()
-    metadata = row.get("metadata") or {}
-    labels = LABEL.findall(text)
-    if "project_id" in metadata:
-        value = metadata["project_id"]
-        if not isinstance(value, str) or not 1 <= len(value) <= 96:
-            return None
-        labels.append(value)
-    if labels:
-        keys = {" ".join(item.casefold().split()) for item in labels}
-    else:
-        # A repository is more specific than a name, including when the same
-        # repository name exists under two different organizations.
-        keys = {match.rstrip(".").removesuffix(".git") for match in REPO.findall(text)}
-        if not keys:
-            names = _names(os.environ.get("COLONYMIND_PROJECT_NAMES", ""))
-            keys = {name for name, expression in names.items() if expression.search(text)}
-    if len(keys) != 1 or keys & {"", "n/a", "none", "unknown", "null", "default"}:
-        return None
-    return digest([row["person_id"], "project", keys.pop()])
+    key = project_refs.key(row["description"], row.get("metadata"))
+    return digest([row["person_id"], "project", key]) if key else None
 
 
 def eligible_link(row, owner, now):
