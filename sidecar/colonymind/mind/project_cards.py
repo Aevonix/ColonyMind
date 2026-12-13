@@ -64,6 +64,58 @@ def _waiting(ideas, plan):
         return None  # No action guidance when a receipt or a source is unavailable.
 
 
+def _source_wait(ideas, plan):
+    """Reopen the same sealed concern that can resume a plan. Never return its prose."""
+    from . import project_resume
+    from .ideas import digest
+
+    try:
+        mind = ideas.mind
+        if (not repair.enabled() or not execution.enabled() or not mind.enabled
+                or mind.level != "trusted" or mind.drive_weights.get("duty", 1) <= 0
+                or not plan.context["idea"].get(repair.MARKER)
+                or ideas.store.get(plan.id) != plan):
+            return None
+        # A successor consumes this wait even if someone restores the old source text.
+        if ideas.store.existing_keys({execution.key(plan.id, i) for i in (repair.REWRITE, repair.RECHECK)}):
+            return None
+        now = mind.clock()
+        lineage = project_resume._lineage(ideas, plan, digest(sorted(mind.policy.worker_toolsets)), now)
+        if not lineage:
+            return None
+        binding, payload, target = lineage
+        if not all(source["tool"] == "commitment" and source.get("discovered")
+                   and ideas.source_current(source, now) for source in payload["sources"]):
+            return None
+        record, = (s for s in payload["sources"] if s["key"] == target["sourceId"])
+        if mind.commitments.get(record["provider_id"])["description"] != target["quote"]:
+            return None
+        return binding["awaited"] + 1, binding["origin"]
+    except Exception:
+        return None  # An inaccessible source or missing receipt cannot justify a request.
+
+
+def _source_request(stage):
+    marker = (stage.result_metadata or {}).get(execution.TYPE) if isinstance(stage.result_metadata, dict) else None
+    choice = marker.get("repair") if isinstance(marker, dict) else None
+    return isinstance(choice, str) and choice.startswith("await ")
+
+
+def _receipts(ideas):
+    """Use the scheduler's bounded plan window when unrelated receipts fill the page."""
+    stages = ideas.store.intentions(types=[execution.TYPE], recipient=ideas.owner,
+                                     status=["done", "dispatched"], limit=500)
+    yield from stages
+    if len(stages) == 500 and repair.enabled() and execution.enabled():
+        plans = ideas.store.project_window(ideas.owner, ideas.mind.clock())
+        keys = {execution.key(p.id, repair.FIRST_REVIEW) for p in plans if p.status == "done"}
+        keys.difference_update(stage.dedup_key for stage in stages)
+        if keys:
+            reviews = ideas.store.intentions(types=[execution.TYPE], recipient=ideas.owner,
+                                             status=["done"], dedup_keys=keys, limit=len(keys))
+            yield from (stage for stage in reviews if _source_request(stage))
+
+
 def recent(ideas):
     """Find recent receipts without publishing started work as proposals or changing discovery."""
     from .ideas import MAX_CARDS
@@ -71,8 +123,7 @@ def recent(ideas):
     if not enabled() or not ideas.owner:
         return []
     seen, result = set(), []
-    for stage in ideas.store.intentions(types=[execution.TYPE], recipient=ideas.owner,
-                                         status=["done", "dispatched"], limit=500):
+    for stage in _receipts(ideas):
         plan = stage.source_id
         metadata = stage.result_metadata
         marker = metadata.get(execution.TYPE) if isinstance(metadata, dict) else None
@@ -85,9 +136,10 @@ def recent(ideas):
         row = ideas.store.get(plan)
         if _eligible(ideas, row):
             released = []
-            if review:
+            source = review and _source_request(stage)
+            if review and not source:
                 execution.packet(ideas, row, released=released)
-            if len(released) == 4 or (wait and _waiting(ideas, row)):
+            if len(released) == 4 or (wait and _waiting(ideas, row)) or (source and _source_wait(ideas, row)):
                 result.append(row)
         if len(result) == MAX_CARDS or len(seen) == 3 * MAX_CARDS:
             break
@@ -118,7 +170,21 @@ def project(ideas, row, *, detail):
     if len(parts) != 4:
         waiting = _waiting(ideas, row)
         if not waiting:
-            return card if detail else None
+            source = _source_wait(ideas, row)
+            if not source:
+                return card if detail else None
+            number, _ = source
+            card["project"] = _read_only_project(row.id, "needs_input", source)
+            card.pop("result", None)
+            card["items"] = []
+            card["content"] = {"title": "Input needed · " + card["content"]["title"],
+                               "summary": f"Review paused for missing detail in commitment {number} of the original plan."}
+            if detail:
+                card["content"]["detailDescription"] = (
+                    f"Append the missing facts to commitment {number} if you can confirm them. "
+                    "Keep its original wording and the other commitments unchanged. "
+                    "The drafts still need review.")
+            return card
         project, kind, item, target, quote = waiting
         card["project"] = _read_only_project(row.id, "needs_input", waiting)
         card.pop("result", None)
