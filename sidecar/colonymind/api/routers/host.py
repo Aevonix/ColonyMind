@@ -355,7 +355,7 @@ def _mind_stances(query_text: str, *, viewer_contact_id: str, viewer_is_owner: b
 
 
 async def _mind_lessons(query_text: str, *, viewer_is_owner: bool, owner_turn: bool, session_id: str,
-                        task_run: bool = False, record: bool = True) -> str:
+                        turn_id: str | None = None, task_run: bool = False, record: bool = True) -> str:
     """The one lesson most related by meaning to the owner's own turn (architecture 4.8, ``lessons.turn_lesson``),
     or nothing: never for a guest, a recipient packet (session ``mind:<contact>``), a kanban worker's run
     (``task_run``: its task body carries its own lessons), with the mind off or with ``faculties.lessons`` off. The
@@ -368,7 +368,7 @@ async def _mind_lessons(query_text: str, *, viewer_is_owner: bool, owner_turn: b
             or task_run or not session_id or str(session_id).startswith("mind:")):
         return ""
     try:
-        text, _ = await lessons.turn_lesson(query_text, session_id=str(session_id), record=record,
+        text, _ = await lessons.turn_lesson(query_text, session_id=str(session_id), turn_id=turn_id, record=record,
                                             still=lambda: bool(mind.enabled and lessons.enabled))
         return str(text or "")
     except asyncio.CancelledError:
@@ -2994,8 +2994,8 @@ async def _assembled_lanes(
     record_lesson_use = (body.context.session_id != "mind" and not metadata.get("run")
                          and metadata.get("owner_private_turn") is not False)
     lesson_text = await _mind_lessons(query_text, viewer_is_owner=_viewer_is_owner, owner_turn=_owner_turn,
-                                      session_id=body.context.session_id, record=record_lesson_use,
-                                      task_run=bool(metadata.get("kanban_task")))
+                                      session_id=body.context.session_id, turn_id=body.context.turn_id,
+                                      record=record_lesson_use, task_run=bool(metadata.get("kanban_task")))
     if lesson_text:
         sections.append(ContextSection(id='colonymind-lessons', title='What you learned',
                                        body=lesson_text, priority=86))

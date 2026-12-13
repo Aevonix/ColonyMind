@@ -62,7 +62,7 @@ async def test_hidden_ordinary_lesson_cannot_earn_a_verdict(tmp_path, monkeypatc
                 assert "temporal-context" in sections and "colonymind-lessons" not in sections
             else:
                 assert lesson.section() == sections["colonymind-lessons"]
-            fx.turn(f"{session}-request", OWNER, session, REQUEST, "It is C4407.")
+            fx.turn(f"turn-{session}", OWNER, session, REQUEST, "It is C4407.")
             fx.shift(minutes=1)
             fx.turn(f"{session}-verdict", OWNER, session, text)
             fx.shift(minutes=1)

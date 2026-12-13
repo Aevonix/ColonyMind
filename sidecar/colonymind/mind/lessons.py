@@ -804,7 +804,7 @@ class Lessons:
         return best.section(), [best.id]
 
     async def turn_lesson(self, query: Any, *, session_id: str, record: bool = True, now: datetime | None = None,
-                          still: Optional[Callable[[], bool]] = None) -> Tuple[str, List[str]]:
+                          turn_id: str | None = None, still: Optional[Callable[[], bool]] = None) -> Tuple[str, List[str]]:
         """``for_turn`` on the owner's turn: the query's vector reused from the recall's vector lane, else one embed
         call within the turn's budget; the owner's turn never waits on a lesson vector (a lesson without one is
         skipped, and the night makes it). The faculty, and ``still`` (whether the turn may still get a lesson: the
@@ -830,7 +830,8 @@ class Lessons:
                                         record=False, now=now, default=("", []))
         if record and ids and session_id and not session_id.startswith("mind:"):
             turn_budget.defer_visible_write("colonymind-lessons", text, self.record_use,
-                session_id=session_id, lesson_ids=ids, served=served_key(query), now=now, match_kind="meaning")
+                session_id=session_id, lesson_ids=ids, served=served_key(query), turn_id=turn_id, now=now,
+                match_kind="meaning")
         return text, ids
 
     def record_use(self, *, session_id: str, lesson_ids: Iterable[str], served: str,
@@ -841,13 +842,15 @@ class Lessons:
         written before the turn is captured; the night finds the message it served and scores it by the owner's next
         message in the session (``_score``)."""
         now = now or self.clock()
+        # Reassembling one turn is a retry. Asking again with identical words is a new use.
+        turn_id = str(turn_id or "").strip() or None
         for ident in dict.fromkeys(str(item) for item in lesson_ids if str(item)):
             try:
                 row, created = self.store.create_intention(
                     kind="note", type=USE_TYPE, title=f"lesson {ident} in session {session_id}"[:160],
                     drive="mastery", cls="internal", decision="act",
                     decision_reason="a lesson in the owner's turn context", status="done",
-                    dedup_key=f"{USE_TYPE}:{session_id}:{ident}:{served}" + (f":{turn_id}" if standing else ""),
+                    dedup_key=f"{USE_TYPE}:{session_id}:{ident}:{served}" + (f":{turn_id}" if turn_id or standing else ""),
                     hermes_kind="none", source_type="session",
                     source_id=session_id, context={"lesson_id": ident, "session_id": session_id, "served": served,
                                                    **({"match": match_kind} if match_kind else {}),
@@ -1753,11 +1756,13 @@ class Lessons:
 
     @staticmethod
     def _served(row: Any, labels: Sequence[str], packet: Mapping[str, Any]) -> Optional[str]:
-        """The owner message a turn's lesson use served: the one of its session with the use's key, the
-        nearest in time when the owner said the same words twice; None when it is not in the packet."""
+        """Match a captured owner message by turn and words. Only legacy unkeyed uses rely on time."""
         context = row.context if isinstance(getattr(row, "context", None), dict) else {}
         key, created = context.get("served"), _utc(row.created_at)
         matches = [label for label in labels if key and packet["owner"][label]["key"] == key]
+        if turn_id := context.get("turn_id"):
+            matches = [label for label in matches if packet["owner"][label]["turn_id"] == turn_id]
+            return matches[0] if len(matches) == 1 else None
         if len(matches) < 2 or created is None:
             return matches[0] if matches else None
 
@@ -1776,6 +1781,12 @@ class Lessons:
         by_session = self._session_uses([item["session_id"] for item in packet["sessions"]], now)
         for session_id, rows in by_session.items():
             labels = packet["order"].get(session_id) or []
+            # An old host and a new host may both record one turn. A retry across the
+            # transition must not score it twice, even after a restart.
+            credited = set()
+            for row in rows:
+                if self._row_result(row) is not None:
+                    credited.update((ident, str(row.result_metadata["use"]["served"])) for ident in lesson_ids_of(row))
             for row in rows:
                 metadata = dict(row.result_metadata or {}) if isinstance(row.result_metadata, dict) else {}
                 served = None if metadata.get("use") else self._served(row, labels, packet)
@@ -1785,9 +1796,16 @@ class Lessons:
                 verdict = labels[position] if position < len(labels) else None
                 if verdict not in judged:
                     continue
+                served_id = packet["owner"][served]["turn_id"]
+                keys = {(ident, served_id) for ident in lesson_ids_of(row)}
+                if keys & credited:
+                    # Close the extra record before the original turns leave the bounded packet.
+                    metadata["use"] = {"result": "duplicate", "served": served_id}
+                    self.store.update(row.id, result_metadata=metadata)
+                    continue
+                credited.update(keys)
                 metadata["use"] = {"result": "win" if judged[verdict] == "right" else "loss", "verified": "owner",
-                                   "turn": packet["owner"][verdict]["turn_id"],
-                                   "served": packet["owner"][served]["turn_id"]}
+                                   "turn": packet["owner"][verdict]["turn_id"], "served": served_id}
                 self.store.update(row.id, result_metadata=metadata)
                 night.count("lesson_uses_scored")
 

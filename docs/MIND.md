@@ -1018,7 +1018,11 @@ erases it together with its evidence.
   reason; a turn use when the owner's next message in that session is a verdict
   on the reply the lesson helped write (a verdict inside the message the lesson
   answered judges earlier work, and one on another answer judges that answer,
-  so neither scores it). Over 90 days, a lesson under a 0.4 win rate after five
+  so neither scores it).
+  Where the host provides a turn ID, the session, message text key and
+  turn must agree. Reassembling the same turn counts once. Repeating the
+  question on a later turn can earn a separate verdict. Only older uses or
+  hosts without a turn ID rely on the closest matching message. Over 90 days, a lesson under a 0.4 win rate after five
   verified uses is retired, and a `candidate` becomes active after a verified
   win in its class; each change is an audit note.
 - **Corrections.** An operation that carries the value the owner corrected is
