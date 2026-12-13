@@ -919,7 +919,10 @@ erases it together with its evidence.
   The model returns `add`, `supersede` or `retire` operations and its
   verdicts: the owner messages that judge the agent's earlier work, right or
   wrong, each with a quote. Everything is validated before anything is
-  written. A verdict counts only for an owner message that follows an agent
+  written. Repeated valid judgments of one message count once. If they
+  disagree, that message supplies no credit or correction in this batch
+  (`lesson_verdicts_conflicted`). Other messages remain eligible.
+  A verdict counts only for an owner message that follows an agent
   reply in its session, and only a verdict is the `owner` verifier: an
   operation may cite an owner message only when the answer reports it as a
   verdict, and quotes the owner's exact words (at least 12 characters), so a

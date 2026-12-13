@@ -1522,9 +1522,11 @@ class Lessons:
     @staticmethod
     def _verdicts(verdicts: Any, packet: Mapping[str, Any], night: Any) -> Dict[str, str]:
         """The owner messages the answer reports as verdicts on the agent's work, checked: a labelled owner
-        message that follows an agent reply in its session, quoted exactly. ``{label: "right" | "wrong"}``;
-        the first report of a message counts. Only these are the ``owner`` verifier (architecture 4.8)."""
+        message that follows an agent reply in its session, quoted exactly. Return ``{label: "right" | "wrong"}``.
+        Repeated judgments count once. Contradictory judgments of the same owner message
+        must not verify anything, regardless of their order in the model response."""
         judged: Dict[str, str] = {}
+        conflicts: set[str] = set()
         for verdict in verdicts if isinstance(verdicts, list) else []:
             if not isinstance(verdict, dict) or verdict.get("work_was") not in {"right", "wrong"}:
                 continue
@@ -1535,9 +1537,13 @@ class Lessons:
                 rejected = packet.setdefault("rejected_verdicts", [])
                 rejected.append(owner["turn_id"] if owner is not None else label)
                 continue
-            if label in judged and judged[label] != verdict['work_was']:
-                packet.setdefault('ambiguous_verdicts', []).append(label)
-            judged.setdefault(label, verdict["work_was"])
+            if judged.setdefault(label, verdict["work_was"]) != verdict["work_was"]:
+                conflicts.add(label)
+        if conflicts:
+            packet["ambiguous_verdicts"] = sorted(conflicts)
+            for label in conflicts:
+                del judged[label]
+            night.count("lesson_verdicts_conflicted", len(conflicts))
         return judged
 
     async def _vetted(self, judged: Dict[str, str], packet: Mapping[str, Any], night: Any) -> Dict[str, str]:
@@ -1865,6 +1871,10 @@ class Lessons:
             if answer is None:
                 return
             judged = await self._vetted(self._verdicts(answer.get("verdicts"), packet, night), packet, night)
+            if conflicts := packet.get("ambiguous_verdicts"):
+                refs = [f"turn:{packet['owner'][label]['turn_id']}" for label in conflicts]
+                self._log("rejected", "verdict", "conflicting judgments of the same owner message",
+                          None, list(dict.fromkeys(refs))[:12])
             for ref in packet.get("rejected_verdicts", []):
                 self._log("rejected", "verdict", "not a quoted verdict on the agent's earlier work", None, [f"turn:{ref}"])
             plans: List[Dict[str, Any]] = []
