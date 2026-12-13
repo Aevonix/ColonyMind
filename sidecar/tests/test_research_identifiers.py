@@ -64,3 +64,49 @@ def test_distinct_explicit_ids_and_significant_suffix_punctuation():
     assert compare("PMID 91001234", "PMID 91001235", finding="16 boxes") == "conflict"
     assert compare("https://one.example/paper", "https://two.example/paper") == "corroborated"
     assert compare("Record 17", "Record #17") == "same_source"
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("PMC77002", "PMC77002."),
+    ("PMC77002#", "PMCID: PMC77002"),
+    ("PMID:71004567.", "PMID #71004567"),
+    ("PubMed ID 71004567#table-3", "https://pubmed.ncbi.nlm.nih.gov/71004567/"),
+    ("2411.03567.", "arXiv:2411.03567"),
+    ("2411.03567#experiments", "2411.03567v3"),
+    ("arXiv:2411.03567v3?format=pdf", "https://arxiv.org/abs/2411.03567"),
+    ("hep-th/9912001,", "arxiv:hep-th/9912001"),
+    ("PMCID: PMC77002;", "https://pmc.ncbi.nlm.nih.gov/articles/PMC77002/"),
+])
+def test_decorated_record_still_excludes_duplicate(first, second):
+    assert compare(first, second) == compare(second, first) == "same_source"
+    assert compare("Report 45", second, prior=(first,)) == "same_source"
+    assert compare(first, second, extra=("Book 14 | page 4",)) == "corroborated"
+
+
+def test_record_suffixes_do_not_merge_other_sources():
+    assert compare("PMID: 71004567.", "PMID: 71004568.") == "corroborated"
+    assert compare("2411.03567#page", "2411.03568#page") == "corroborated"
+    assert compare("PMC77002.", "PMID 77002") == "corroborated"
+    assert compare("Carton A", "Carton B") == "corroborated"
+
+
+@pytest.mark.parametrize(("note", "same", "distinct"), [
+    ("DOI: 10.12345/part.7#Fig-3", "DOI: 10.12345/part.7", "10.12345/part-7"),
+    ("10.12345/plate-2 ?panel=a", "https://doi.org/10.12345/plate-2", "10.12345/plate-3"),
+    ("PMID: 71004567 #Fig-3", "PMID: 71004567", "PMID: 71004568"),
+])
+def test_raw_locators_in_collection_notes(note, same, distinct):
+    assert compare("Report 45", same, prior=(note,)) == "same_source"
+    assert compare("Report 45", distinct, prior=(note,)) == "corroborated"
+
+
+@pytest.mark.parametrize(("wrapped", "record"), [
+    ("(PMID: 71004567)", "PMID 71004567"),
+    ("[arXiv:2311.02745]", "2311.02745v2"),
+    ("[PMC123456].", "PMC123456"),
+    ("(DOI:10.12345/title(2))", "https://doi.org/10.12345/title(2)"),
+])
+def test_whole_citation_wrappers_preserve_explicit_ids(wrapped, record):
+    assert compare(wrapped, record) == "same_source"
+    assert compare("Other 15", record, prior=(wrapped,)) == "same_source"
+    assert compare(wrapped, "Record 42") == "corroborated"

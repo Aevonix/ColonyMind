@@ -53,6 +53,17 @@ def _clean(value):
     return text.lower().rstrip("/") if text.isascii() else ""
 
 
+def _bare(value):
+    """A raw fragment or query identifies a location within a cited work."""
+    return _clean(re.split(r"[?#]", value, maxsplit=1)[0].rstrip())
+
+
+def _numbered(value):
+    # These namespaces end in digits. Locators and sentence punctuation
+    # cannot distinguish two records. DOI suffixes have different rules.
+    return _bare(value).rstrip(".,;")
+
+
 def record(name, *, collection=False):
     """Recognize explicit IDs outside URLs, leaving ordinary record labels alone."""
     if collection:
@@ -61,21 +72,25 @@ def record(name, *, collection=False):
         prefix = re.split(r"[,;]\s+|\s+\(", name, maxsplit=1)[0]
         if prefix != name and (key := record(prefix)):
             return key
+    # Unwrap a citation as a whole, preserving punctuation inside it.
+    # An ordinary book or document label still falls through unchanged.
+    wrapped = name.rstrip(".,")
+    if len(wrapped) > 2 and (wrapped[0], wrapped[-1]) in {("(", ")"), ("[", "]")}:
+        name = wrapped[1:-1].strip()
     if found := _LABEL.fullmatch(name):
         kind, raw = found.groups()
-        value = _clean(raw)
+        if kind.lower() == "doi":
+            return _doi(_bare(raw))
+        value = _numbered(raw)
         if kind.lower() == "arxiv":
             return _preprint(value)
-        if kind.lower() == "doi":
-            return _doi(value)
         return _index_id("pmcid" if kind.lower() == "pmcid" else "pmid", value)
     if re.match(r"10\.[0-9]+/", name):
-        return _doi(_clean(name))
-    if re.fullmatch(r"PMC[0-9]+", name, re.I):
-        return _index_id("pmcid", name.lower())
-    if _PAPER.fullmatch(name.lower()) or _LEGACY.fullmatch(name.lower()):
-        return _preprint(name.lower()) or None
-    return None
+        return _doi(_bare(name))
+    value = _numbered(name)
+    if re.fullmatch(r"pmc[0-9]+", value):
+        return _index_id("pmcid", value)
+    return _preprint(value) or None
 
 
 def resolved(host, path):
