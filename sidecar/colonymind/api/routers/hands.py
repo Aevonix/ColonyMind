@@ -18,6 +18,7 @@ from colonymind.api.credentials import HANDS, hands_route
 
 # Match the route selected by FastAPI, never a caller-controlled path prefix.
 COMPANION_ROUTES = frozenset({
+    ("GET", "/v1/hands/capabilities/parent"),
     ("GET", "/v1/hands/definitions"),
     ("POST", "/v1/hands/definitions"),
     ("GET", "/v1/hands/definitions/{d}"),
@@ -132,9 +133,32 @@ async def definition_tasks(d: str, limit: int = Query(50, ge=1, le=200), offset:
     return await (await controller.get_controller()).definition_tasks(d, limit, offset)
 
 
+def _may_bind(request: Request, platform: str) -> bool:
+    authority = request_authority(request)
+    return bool(authority.authenticated and not authority.anonymous and authority.scopes is None
+                and authority.credential_id and authority.credential_id != "api.key"
+                and authority.access == frozenset({HANDS}) and platform != '*'
+                and platform in authority.owner_platforms and speaks_for_owner(request))
+
+
+@runtime_router.get("/capabilities/parent", dependencies=[Depends(refuse_hand_session)])
+async def binding_readiness(request: Request, platform: str = Query(..., min_length=1, max_length=128)):
+    """Return only grant readiness. Do not query a session, task or transcript."""
+    return {"hands_parent_binding": _may_bind(request, platform)}
+
+
 @runtime_router.post("/definitions/{d}/tasks", dependencies=[Depends(refuse_hand_session)])
-async def queue_task(d: str, body: definitions.TaskBrief, key: WriteKey, request: Request):
-    return await (await controller.get_controller()).queue_definition_task(d, body, key, request=request)
+async def queue_task(d: str, body: definitions.RelayTaskBrief, key: WriteKey, request: Request):
+    binding = body.owner_binding
+    if binding is not None:
+        # Only a named, platform-scoped relay already admitted by require_owner
+        # may bind its own channel. A broad or anonymous key does not qualify.
+        if not _may_bind(request, binding.platform):
+            raise HTTPException(403, 'parent_binding_not_permitted')
+    brief = definitions.TaskBrief(brief=body.brief, source_reads=body.source_reads)
+    return await (await controller.get_controller()).queue_definition_task(
+        d, brief, key, request=request, trusted_parent=binding.session if binding else None,
+        trusted_route=binding)
 
 
 @runtime_router.get("/requests/pending", dependencies=[Depends(refuse_hand_session)])

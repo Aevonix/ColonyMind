@@ -30,7 +30,7 @@ from .types import (
 )
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 # In the instance directory beside instinct.db and usage.db (COLONYMIND_STATE_DIR is the home).
 DB_FILE = "hands.db"
 BUSY_TIMEOUT_MS = 5000  # Assumption: wait up to five seconds for a local writer.
@@ -390,12 +390,13 @@ class HandsStore:
                 row = await cursor.fetchone()
             if row[0] > SCHEMA_VERSION:
                 raise RuntimeError("HandsStore schema is newer than this implementation")
-            from .definitions_schema import SCHEMA as definitions_schema, QUEUE_SCHEMA, OWNER_QUEUE_SCHEMA, ELIGIBLE_QUEUE_SCHEMA
+            from .definitions_schema import SCHEMA as definitions_schema, QUEUE_SCHEMA, OWNER_QUEUE_SCHEMA, ELIGIBLE_QUEUE_SCHEMA, PARENT_QUEUE_SCHEMA
             # executescript implicitly commits before executing, dropping the lock.
             statement = ""
             schema = (_SCHEMA + (definitions_schema if row[0] < 2 else "")
                       + (QUEUE_SCHEMA if row[0] < 3 else "") + (OWNER_QUEUE_SCHEMA if row[0] < 4 else "")
-                      + (ELIGIBLE_QUEUE_SCHEMA if row[0] < 5 else ""))
+                      + (ELIGIBLE_QUEUE_SCHEMA if row[0] < 5 else "")
+                      + (PARENT_QUEUE_SCHEMA if row[0] < 6 else ""))
             for line in schema.splitlines(True):
                 statement += line
                 if sqlite3.complete_statement(statement):

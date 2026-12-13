@@ -238,3 +238,40 @@ source erasure remains in force for transcripts.
 
 For definition mutations and task creation, reusing an Idempotency-Key with a different request body returns 409
 `idempotency_key_reuse`; an unchanged retry replays its saved response.
+
+## Returning work to its originating conversation
+
+A trusted relay can bind a queued request to an authenticated owner session.
+Use a named credential with only `hands` access and an explicit owner grant for
+the channel. Check `GET /v1/hands/capabilities/parent?platform=<channel>`
+with that credential. A true `hands_parent_binding` reports the grant only.
+The relay must independently resolve a current session and destination.
+Never pass an untrusted client's routing fields through to the task endpoint.
+
+On task creation the relay may supply `owner_binding` with `session`, `platform`,
+`chat` and `source_hash` (a lowercase SHA-256 digest of the source reference).
+The digest distinguishes retries. It cannot authorize a caller. The binding
+survives claim expiry. A runtime can advertise additional available parents
+in `other_parents` when claiming work. Those sessions are eligible only for
+requests explicitly bound to them. Unbound requests retain existing behavior.
+A missing bound session defers the work. Never redirect it to a recent chat.
+
+This feature upgrades the Hands database from schema 5 to 6. Stop producers
+and workers, take a consistent backup, update the sidecar and dispatch plugin
+together, and verify before resuming writes. Keep old workers stopped. A v5
+reader rejects a v6 database. Restore the previous snapshot only while there
+have been no intervening writes. Preserve newer receipts when recovering.
+
+## Conditional revision and cancellation
+
+Use the optional `task_revision` on task details as an opaque precondition.
+Send its exact value in `expected_task_revision` when revising or cancelling.
+The token covers task identity, intent and definition versions, task and
+dispatch state, status details and questions. It excludes transcript-only
+updates. It describes a snapshot and is not a monotonic event counter.
+
+The server checks the token inside the write transaction after looking up
+the idempotency receipt. A stale decision fails with HTTP 409 and
+`task_revision_mismatch`. Fetch the task again and review before issuing
+a new decision. Retry uncertain deliveries with the same key, payload and
+token. Older callers can omit the field. An explicit null is invalid.

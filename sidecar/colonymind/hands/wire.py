@@ -290,7 +290,22 @@ class ResultResponse(WireModel):
     next_step: Literal["none", "continue", "escalate", "verify", "integrate", "synthesize", "wait"]
 
 
-class ReviseRequest(WireModel):
+class ConditionalTaskRequest(WireModel):
+    expected_task_revision: Sha256 | None = None
+
+    @model_validator(mode="after")
+    def check_revision(self):
+        if "expected_task_revision" in self.model_fields_set and self.expected_task_revision is None:
+            raise ValueError("omit expected_task_revision for an unconditional write")
+        return self
+
+    def receipt_fields(self):
+        # Preserve the original idempotency hash for clients without a precondition.
+        omit = {"expected_task_revision"} if self.expected_task_revision is None else set()
+        return self.model_dump(mode="json", exclude=omit)
+
+
+class ReviseRequest(ConditionalTaskRequest):
     goal: Nonempty | None = None
     criteria: AcceptanceCriteria | None = None
     stop: bool = False
@@ -302,7 +317,7 @@ class ReviseRequest(WireModel):
         return self
 
 
-class CancelRequest(WireModel):
+class CancelRequest(ConditionalTaskRequest):
     reason: Nonempty
     owner_ref: MessageRef | None = None
 
@@ -416,6 +431,7 @@ class TaskQuestion:
 
 @dataclass(kw_only=True)
 class TaskView(Task):
+    task_revision: Sha256 | None = None
     status: str | None = None
     status_detail: dict | None = None
     definition_id: str | None = None

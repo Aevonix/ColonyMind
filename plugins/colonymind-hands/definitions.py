@@ -172,20 +172,40 @@ def owner_session(runtime):
     return None
 
 
+def _visible_parents(runtime, default):
+    # Presence narrows the queue read, never authorizes dispatch. Revalidate
+    # the exact owner at dispatch instead of resolving every idle contact.
+    for sid, context in list(runtime.contexts.items()):
+        if sid == default or not sid or len(sid) > 500:
+            continue
+        parent = runtime.parents.get(sid)
+        if (parent is not None and parent.session_id == sid and not getattr(parent, '_delegate_depth', 0)
+                and context.get('origin') == 'owner_turn' and context.get('chat_type') in DIRECT_CHATS):
+            yield sid
+
+
 def dispatch_claim(runtime, request, session_id, *, kind=None):
     import uuid
     task = {'goal': request['brief'], 'continue': request['task_id'],
             'queue_claim': request['claim_token']}
     if kind is not None:
         task['kind'] = kind
-    context = {**runtime.contexts[session_id], 'origin': 'own'}
     try:
-        answer = runtime.dispatch_tasks([task], session_id=session_id,
-            plan_key='definition-claim:' + request['claim_token'], context_override=context)
-        row = next(iter(answer.get('hands', [])), {})
-        if row.get('status') in {'dispatched', 'running', 'lost', 'unknown_effect'}:
-            return answer
-        code = row.get('detail') or row.get('reason') or 'waiting_for_main_session'
+        captured = runtime.contexts.get(session_id, {})
+        ref = captured.get('origin_ref') or {}
+        if request.get('bound_parent') is not None and (
+                request['bound_parent'] != session_id or not pickup_parent(runtime, session_id)
+                or ('bound_channel' in request and request['bound_channel'] != [ref.get('platform'), ref.get('chat')])):
+            code = 'waiting_for_main_session'
+            answer = {'hands': [], 'error': code}
+        else:
+            context = {**runtime.contexts[session_id], 'origin': 'own'}
+            answer = runtime.dispatch_tasks([task], session_id=session_id,
+                plan_key='definition-claim:' + request['claim_token'], context_override=context)
+            row = next(iter(answer.get('hands', [])), {})
+            if row.get('status') in {'dispatched', 'running', 'lost', 'unknown_effect'}:
+                return answer
+            code = row.get('detail') or row.get('reason') or 'waiting_for_main_session'
     except Exception:
         # An ambiguous native outcome must never be dispatched again. A consumed
         # binding rejects release; an unbound claim is safe to retry.
@@ -202,14 +222,19 @@ def dispatch_claim(runtime, request, session_id, *, kind=None):
 def pump(runtime):
     import uuid
     try:
+        from itertools import islice
         sid = owner_session(runtime)
+        claim = {'parent_session': sid}
+        others = list(islice(_visible_parents(runtime, sid), 256)) if sid else []
+        if others:
+            claim['other_parents'] = others
         for _ in range(max(1, int(runtime.config.get('max_running', 1)))):
             response = runtime.client.post('/v1/hands/definitions/queue/claim',
-                                           {'parent_session': sid}, uuid.uuid4().hex)
+                                           claim, uuid.uuid4().hex)
             if not response['tasks']:
                 break
             for request in response['tasks']:
-                dispatch_claim(runtime, request, sid)
+                dispatch_claim(runtime, request, request.get('bound_parent', sid))
     except Exception:
         pass  # The existing maintenance loop retries; no degraded definition dispatch.
 

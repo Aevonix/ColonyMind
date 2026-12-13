@@ -555,6 +555,7 @@ def supported_capabilities() -> List[str]:
     caps.append("context")
     caps.append("event_journal")
     caps.append("agent_activity_v1")
+    caps.append("hands_parent_binding")
     from colonymind.api.routers.curated_memory import is_available
     if is_available():
         caps.append("curated_memory_v1")

@@ -44,6 +44,7 @@ async def test_every_app_hands_route_checks_the_explicit_companion_allowlist(mon
     monkeypatch.setattr(CredentialTable, 'load', lambda: credentials())
     app = create_app()  # No lifespan or services: exercise the real app's mounted route catalog.
     allowed = {
+        ('GET', '/v1/hands/capabilities/parent'),
         ('GET', '/v1/hands/definitions'), ('POST', '/v1/hands/definitions'),
         ('GET', '/v1/hands/definitions/{d}'), ('PATCH', '/v1/hands/definitions/{d}'),
         ('DELETE', '/v1/hands/definitions/{d}'),
@@ -270,3 +271,57 @@ async def test_legacy_avatar_rows_and_snapshots_remain_readable(c, phone):
     queued = await write(phone, '/definitions/' + row['id'] + '/tasks', {'brief': 'Read legacy'})
     assert queued.status_code == 200 and queued.json()['questions'] == []
     assert (await c.task_definition(queued.json()['id']))['avatar'] == row['avatar']
+
+
+@pytest.mark.parametrize('operation,fields', [('cancel', {'reason': 'Stop'}), ('revise', {'goal': 'Updated'})])
+async def test_conditional_task_mutation(c, phone, operation, fields):
+    p = await running(c)
+    path = '/tasks/' + p['task_id']
+    url = path + '/' + operation
+    before = (await phone.get('/v1/hands' + path)).json()
+    await c.question(p['hand_id'], wire.QuestionRequest(epoch=EPOCH, question='Source?', blocking=True), 'q')
+    current = (await phone.get('/v1/hands' + path)).json()
+    assert current['intent_version'] == before['intent_version']
+    assert current['task_revision'] != before['task_revision']
+    for invalid in (None, 'bad'):
+        assert (await write(phone, url, dict(fields, expected_task_revision=invalid), 'invalid')).status_code == 422
+    stale = dict(fields, expected_task_revision=before['task_revision'])
+    valid = dict(fields, expected_task_revision=current['task_revision'])
+    blocked = await write(phone, url, stale, 'check')
+    assert blocked.status_code == 409 and blocked.json()['detail'] == 'task_revision_mismatch'
+    assert (await phone.get('/v1/hands' + path)).json() == current
+    response = await write(phone, url, valid, 'check')
+    assert response.status_code == 200 and response.json()['task_revision'] != current['task_revision']
+    assert (await write(phone, url, valid, 'check')).json() == response.json()
+    assert (await write(phone, url, stale, 'check')).json()['detail'] == 'idempotency_key_reuse'
+    assert (await write(phone, url, valid, 'second')).json()['detail'] == 'task_revision_mismatch'
+
+
+async def test_legacy_task_receipt_fields():
+    assert wire.CancelRequest(reason='Stop').receipt_fields() == {'reason': 'Stop', 'owner_ref': None}
+    assert wire.ReviseRequest(goal='New').receipt_fields() == {'goal': 'New', 'criteria': None, 'stop': False}
+
+
+async def test_competing_conditional_task_mutations(c, phone):
+    import asyncio
+    p = await running(c)
+    path = '/tasks/' + p['task_id']
+    token = (await phone.get('/v1/hands' + path)).json()['task_revision']
+    revise, cancel = await asyncio.gather(
+        write(phone, path + '/revise', {'goal': 'New', 'expected_task_revision': token}, 'edit'),
+        write(phone, path + '/cancel', {'reason': 'Stop', 'expected_task_revision': token}, 'stop'),
+    )
+    assert sorted([revise.status_code, cancel.status_code]) == [200, 409]
+    winner, loser = (revise, cancel) if revise.status_code == 200 else (cancel, revise)
+    assert loser.json()['detail'] == 'task_revision_mismatch'
+    assert (await phone.get('/v1/hands' + path)).json() == winner.json()
+
+
+async def test_parent_probe_proves_the_same_relay_authority(phone):
+    for key, platform, expected in [('companion-hands', 'companion', True),
+                                    ('companion-hands', 'other', False),
+                                    ('narrow', 'companion', False)]:
+        reply = await phone.get('/v1/hands/capabilities/parent', params={'platform': platform},
+                                headers={'Authorization': 'Bearer ' + key})
+        assert reply.status_code == 200
+        assert reply.json() == {'hands_parent_binding': expected}

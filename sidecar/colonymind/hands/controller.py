@@ -370,6 +370,12 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                                                    (task['id'],))
                     if queued_request:
                         claim = await self.definition_claim(task['id'], item.queue_claim, body.parent_session)
+                        if queued_request['bound_route']:
+                            binding = json.loads(queued_request['bound_route'])
+                            ref = body.origin_ref
+                            if (not isinstance(ref, wire.MessageRef) or ref.platform != binding['platform']
+                                    or ref.chat != binding['chat'] or binding['session'] != body.parent_session):
+                                conflict('definition_claim_invalid')
                         if claim['hand_id']:
                             conflict('definition_claim_already_planned')
                     saved_definition = await self.task_definition(task["id"])
@@ -797,9 +803,18 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                     "next_step": "none" if state == "done" else "wait" if state in {"superseded", "stopped", "failed"} else "continue"}
         return await self.write(key, f"/{ident}/result", body, apply)
 
+    async def _task_for_mutation(self, tid, body):
+        # Caller holds the write transaction and has already handled idempotent replays.
+        if body.expected_task_revision is None:
+            return await self.get_task(tid)
+        current = await self.task_view(tid)
+        if current["task_revision"] != body.expected_task_revision:
+            conflict("task_revision_mismatch")
+        return current
+
     async def revise(self, tid, body, key):
         async def apply():
-            task = await self.get_task(tid)
+            task = await self._task_for_mutation(tid, body)
             if task["state"] == "cancelled":
                 conflict("task_closed")
             version = task["intent_version"] + 1
@@ -821,11 +836,11 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                         await self.log(hand["id"], "revise", {"intent_version": version, "stop": body.stop})
             await self.update("tasks", "id", tid, state="open")
             return await self.task_view(tid)
-        return await self.write(key, f"/v1/hands/tasks/{tid}/revise", body, apply, strict_body=True)
+        return await self.write(key, f"/v1/hands/tasks/{tid}/revise", body.receipt_fields(), apply, strict_body=True)
 
     async def cancel(self, tid, body, key):
         async def apply():
-            task = await self.get_task(tid)
+            task = await self._task_for_mutation(tid, body)
             await self.update("tasks", "id", tid, state="cancelled", closed_at=self.now())
             for hand in await self.all("SELECT * FROM hands WHERE task_id=?", (tid,)):
                 if hand["state"] not in TERMINAL:
@@ -835,7 +850,7 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                 await self.update("obligations", "id", task["obligation_id"], state="cancelled",
                                   closed_reason=encode({"reason": body.reason, "owner_ref": plain(body.owner_ref)}))
             return await self.task_view(tid)
-        return await self.write(key, f"/v1/hands/tasks/{tid}/cancel", body, apply, strict_body=True)
+        return await self.write(key, f"/v1/hands/tasks/{tid}/cancel", body.receipt_fields(), apply, strict_body=True)
 
     async def accept(self, tid, body, key):
         async def apply():

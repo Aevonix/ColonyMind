@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+from hashlib import sha256
 import json
 import logging
 import secrets
@@ -114,7 +115,22 @@ class TaskBrief(Record):
     source_reads: list[SourceRead] | None = Field(default=None, min_length=1, max_length=6)
 
 
+class ParentBinding(Record):
+    """Resolved by an authenticated relay, never part of the user's task brief."""
+    session: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    platform: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+    chat: Annotated[str, StringConstraints(min_length=1, max_length=500)]
+    source_hash: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{64}$')]
+
+
+class RelayTaskBrief(TaskBrief):
+    owner_binding: ParentBinding | None = None
+
+
 class QueueClaim(Record):
+    # Runtime-only evidence. Additional sessions may pick up explicitly bound tasks only.
+    other_parents: list[Annotated[str, StringConstraints(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=256)
     parent_session: str | None = Field(default=None, min_length=1, max_length=500)
     task_id: str | None = Field(default=None, max_length=100)
 
@@ -209,7 +225,13 @@ class DefinitionOperations(DefinitionQueueOperations):
         row = await self.one("SELECT snapshot FROM task_definitions WHERE task_id=?", (task_id,))
         return json.loads(row["snapshot"]) if row else None
 
-    async def queue_definition_task(self, ident, body, key, *, request=None):
+    async def queue_definition_task(self, ident, body, key, *, request=None, trusted_parent=None, trusted_route=None):
+        """A host may supply a parent resolved from trusted ingress, never from TaskBrief."""
+        if trusted_parent is not None and (not isinstance(trusted_parent, str)
+                or not trusted_parent.strip() or len(trusted_parent) > 500):
+            raise ValueError('invalid trusted parent')
+        if trusted_route is not None and trusted_route.session != trusted_parent:
+            raise ValueError("mismatched parent binding")
         from colonymind.api.auth import request_authority, speaks_for_owner
         from colonymind.owner_goals.hub import _companion_owner
         authority = request_authority(request)
@@ -230,7 +252,8 @@ class DefinitionOperations(DefinitionQueueOperations):
                               intents={"1": {"goal_hash": sha256(body.brief.encode()).hexdigest(),
                                               "acceptance": {}, "set_at": self.now()}})
             await self.bind_definition(tid, snapshot)
-            await self.insert("definition_task_queue", task_id=tid, brief=body.brief,
+            await self.insert("definition_task_queue", task_id=tid, brief=body.brief, bound_parent=trusted_parent,
+                              bound_route=(trusted_route.model_dump_json() if trusted_route else None),
                               initiating_principal=authority.principal_id,
                               initiating_credential=authority.credential_id, owner_started=int(owner_started),
                               eligible=int(owner_started))
@@ -238,6 +261,10 @@ class DefinitionOperations(DefinitionQueueOperations):
             return await self.task_view(tid)
         # Preserve old unscoped request hashes across the optional-field upgrade.
         request_body = body.model_dump(mode="json", exclude_none=True)
+        if trusted_parent is not None:
+            request_body["bound_parent"] = trusted_parent
+        if trusted_route is not None:
+            request_body["bound_route"] = trusted_route.model_dump(mode='json')
         return await self.write(key, f"/definitions/{ident}/tasks", request_body, apply, strict_body=True)
 
     async def pending_definition_tasks(self):
@@ -293,7 +320,7 @@ class DefinitionOperations(DefinitionQueueOperations):
             "ORDER BY (q.state='open') DESC,q.asked_at DESC,q.id DESC LIMIT 20", (tid,))
         for question in questions:
             question['blocking'] = bool(question['blocking'])
-        return {**task, "status": await self.task_status(tid),
+        view = {**task, "status": await self.task_status(tid),
                 "questions": questions,
                 "status_detail": {"task_state": task['state'], "hand_id": latest['id'] if latest else None,
                                   "attempt_state": latest['state'] if latest else None,
@@ -302,6 +329,14 @@ class DefinitionOperations(DefinitionQueueOperations):
                 "definition_id": snapshot["id"] if snapshot else None,
                 "definition_version": snapshot["version"] if snapshot else None,
                 "dispatch_state": (queued['dispatch_state'] or 'queued') if queued and not queued['dispatched'] else None}
+
+        # Compare the owner-visible state, including changes that leave intent_version untouched.
+        projection = {key: view[key] for key in (
+            "id", "intent_version", "state", "status", "definition_id", "definition_version",
+            "dispatch_state", "status_detail", "questions",
+        )}
+        view["task_revision"] = sha256(json.dumps(projection, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return view
 
     async def definition_tasks(self, ident, limit, offset):
         await self.get_definition(ident)

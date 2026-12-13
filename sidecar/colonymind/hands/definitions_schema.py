@@ -127,3 +127,10 @@ WHEN NEW.state IN ('done','below_minimum','failed','stopped','superseded','lost'
             (SELECT 1 FROM definition_task_queue WHERE task_id=NEW.task_id AND dispatched=0);
 END;
 """
+
+# Separate stable routing evidence from a short-lived dispatch lease.
+# Existing requests keep their original unbound pickup semantics.
+PARENT_QUEUE_SCHEMA = """
+ALTER TABLE definition_task_queue ADD COLUMN bound_parent TEXT;
+ALTER TABLE definition_task_queue ADD COLUMN bound_route TEXT;
+"""

@@ -1,5 +1,6 @@
 """Leased, fenced pickup of app requests by the existing Hands runtime."""
 from datetime import timedelta
+import json
 import secrets
 
 from fastapi import HTTPException
@@ -25,13 +26,16 @@ class DefinitionQueueOperations:
     async def claim_definition_tasks(self, body, key):
         # Start from the small partial queue index, not retained tasks/history.
         # This read does not reserve SQLite's writer or drain the event outbox.
-        candidate_sql = ('SELECT q.task_id,q.brief,b.definition_id,b.version FROM definition_task_queue q '
+        candidate_sql = ('SELECT q.task_id,q.brief,q.bound_parent,q.bound_route,b.definition_id,b.version FROM definition_task_queue q '
                          'INDEXED BY definition_queue_claimable CROSS JOIN tasks t ON t.id=q.task_id '
                          'JOIN task_definitions b ON b.task_id=q.task_id '
                          'LEFT JOIN definition_task_dispatch d ON d.task_id=q.task_id '
                          "WHERE q.dispatched=0 AND q.owner_started=1 AND q.eligible=1 AND t.state IN ('open','waiting') "
-                         'AND d.claim_token IS NULL AND (? IS NULL OR q.task_id=?) ')
-        args = (body.task_id, body.task_id)
+                         'AND d.claim_token IS NULL AND (? IS NULL OR q.task_id=?) '
+                         'AND (q.bound_parent IS NULL OR q.bound_parent=? '
+                         'OR q.bound_parent IN (SELECT value FROM json_each(?))) ')
+        # Filter before LIMIT so unavailable bindings cannot starve ready work.
+        args = (body.task_id, body.task_id, body.parent_session, json.dumps(body.other_parents))
         expired_sql = ('SELECT d.* FROM definition_task_dispatch d INDEXED BY definition_dispatch_expiry '
                        'JOIN definition_task_queue q ON q.task_id=d.task_id '
                        'WHERE d.lease_until<=? AND q.dispatched=0 AND q.eligible=1')
@@ -49,22 +53,30 @@ class DefinitionQueueOperations:
                 except HTTPException as exc:
                     await self._queue_state(row['task_id'], 'refused:' + str(exc.detail))
                     continue
-                if not body.parent_session:
+                binding = row.pop('bound_route')
+                if binding:
+                    target = json.loads(binding)
+                    row['bound_channel'] = [target['platform'], target['chat']]
+                parent = row['bound_parent'] or body.parent_session
+                if row['bound_parent'] is None:
+                    del row['bound_parent']
+                if not parent:
                     await self._queue_state(row['task_id'], 'waiting_for_main_session')
                     continue
                 token = secrets.token_hex(24)
                 until = (self.clock() + timedelta(seconds=30)).isoformat()
                 await self._queue_state(row['task_id'], 'claimed', claim_token=token, lease_until=until,
-                                        parent_session=body.parent_session, hand_id=None)
+                                        parent_session=parent, hand_id=None)
                 return {'tasks': [{**row, 'claim_token': token, 'lease_until': until}]}
             return {'tasks': []}
         # A claim is single-use: HTTP retries must never replay an expired grant.
         return await self.write(key, '/definitions/queue/claim', body, apply, record=False, skip_unchanged=True)
 
     async def definition_claim(self, tid, token, parent_session=None):
-        row = await self.one('SELECT d.*,q.dispatched,q.owner_started,q.eligible FROM definition_task_dispatch d '
+        row = await self.one('SELECT d.*,q.dispatched,q.owner_started,q.eligible,q.bound_parent FROM definition_task_dispatch d '
                              'JOIN definition_task_queue q ON q.task_id=d.task_id WHERE d.task_id=?', (tid,))
         if (not row or row['dispatched'] or not row['owner_started'] or not row['eligible']
+                or (row['bound_parent'] is not None and row['bound_parent'] != row['parent_session'])
                 or not token or row['claim_token'] != token
                 or row['lease_until'] <= self.now()
                 or (parent_session is not None and row['parent_session'] != parent_session)):
