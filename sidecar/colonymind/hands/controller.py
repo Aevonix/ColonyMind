@@ -366,16 +366,20 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                 if item.continues:
                     old = await self.one("SELECT * FROM hands WHERE id=?", (item.continues,))
                     task = await self.get_task(old["task_id"] if old else item.continues)
-                    queued_request = await self.one("SELECT * FROM definition_task_queue WHERE task_id=? AND dispatched=0",
-                                                   (task['id'],))
-                    if queued_request:
+                    # A lease is consumed once. Owner affinity applies to every continuation,
+                    # including later intent versions and references by prior hand ID.
+                    route = await self.one("SELECT * FROM definition_task_queue WHERE task_id=?", (task['id'],))
+                    if route and route['bound_parent'] and route['bound_parent'] != body.parent_session:
+                        conflict('definition_claim_invalid')
+                    if route and route['bound_route']:
+                        binding = json.loads(route['bound_route'])
+                        ref = body.origin_ref
+                        if (not isinstance(ref, wire.MessageRef) or ref.platform != binding['platform']
+                                or ref.chat != binding['chat'] or binding['session'] != body.parent_session):
+                            conflict('definition_claim_invalid')
+                    if route and not route['dispatched']:
+                        queued_request = route
                         claim = await self.definition_claim(task['id'], item.queue_claim, body.parent_session)
-                        if queued_request['bound_route']:
-                            binding = json.loads(queued_request['bound_route'])
-                            ref = body.origin_ref
-                            if (not isinstance(ref, wire.MessageRef) or ref.platform != binding['platform']
-                                    or ref.chat != binding['chat'] or binding['session'] != body.parent_session):
-                                conflict('definition_claim_invalid')
                         if claim['hand_id']:
                             conflict('definition_claim_already_planned')
                     saved_definition = await self.task_definition(task["id"])

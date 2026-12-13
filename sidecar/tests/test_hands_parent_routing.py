@@ -257,3 +257,44 @@ async def test_upgrade_rolls_back_partial_ddl_and_recovers(c, monkeypatch):
         assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
     await c.connect()
     assert (await claim(c, 'older'))[0]['task_id'] == tid
+
+
+async def test_dispatched_task_keeps_affinity_across_revisions_and_continuations(c, phone):
+    from test_hands_controller import EPOCH, finish
+
+    profile = await c.save_definition(definitions.CreateDefinition(name='Researcher'), key())
+    path = '/v1/hands/definitions/' + profile['id'] + '/tasks'
+    body = {'brief': 'Review the draft', 'owner_binding': {
+        'session': 'prior', 'chat': 'original', 'platform': 'companion', 'source_hash': 'a' * 64}}
+    response = await phone.post(path, json=body, headers={'Idempotency-Key': key()})
+    assert response.status_code == 200
+    tid = response.json()['id']
+    row, = await claim(c, 'prior')
+
+    def request(item, sid='prior', platform='companion', chat='original'):
+        return wire.PlanRequest(parent_session=sid, turn=key(), origin='own',
+            origin_ref={'chat': chat, 'platform': platform, 'message_id': key()}, tasks=[item])
+
+    first = {'continue': tid, 'goal': row['brief'], 'queue_claim': row['claim_token']}
+    plan, = (await c.plan(request(first), key()))['plans']
+    hid = plan['hand_id']
+    bind = definitions.QueueBind(task_id=tid, hand_id=hid, claim_token=row['claim_token'])
+    assert (await c.bind_definition_claim(bind, key()))['bound']
+    await c.dispatched(hid, wire.DispatchedRequest(
+        epoch=EPOCH, delegation_id=hid, lease_token=plan['lease_token']), key())
+    await c.bind(hid, wire.BindRequest(epoch=EPOCH, executor_ref=hid, child_session='first-child'), key())
+    await finish(c, plan)
+    await c.revise(tid, wire.ReviseRequest(goal='Check revised draft'), key())
+    await c.close()
+    await c.connect()
+    for reference in [tid, hid]:
+        follow = {'continue': reference, 'goal': 'Check revised draft'}
+        for change in [{'sid': 'newer'}, {'platform': 'other'}, {'chat': 'different'}]:
+            with pytest.raises(HTTPException, match='definition_claim_invalid') as error:
+                await c.plan(request(follow, **change), key())
+            assert error.value.status_code == 409
+    assert len(await c.all('SELECT id FROM hands WHERE task_id=?', (tid,))) == 1
+    next_plan, = (await c.plan(request(follow), key()))['plans']
+    assert next_plan['admit'] == 'start'
+    saved = await c.get_hand(next_plan['hand_id'])
+    assert saved['parent_session'] == 'prior' and saved['intent_version'] == 2
