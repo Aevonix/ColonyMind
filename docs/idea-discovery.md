@@ -254,7 +254,12 @@ work or new private plans. Installing them does not reclassify a backlog.
 * With project sequences and `COLONYMIND_PROJECT_PARALLEL=1`, independent
   parts can use `next_private: checklist S1 + test_plan S2`. Each part
   needs its own approval and execution slot. Both must finish before the
-  review. Continue to use `->` for a dependency.
+  review. Continue to use `->` for a dependency. If one part requests
+  input, an independent worker already in flight can still submit a
+  supported draft. The controller checks the waiting task's board receipt,
+  input marker and original plan. The draft stays private. A request for
+  input grants no new work or review slot. Cancellation, expiry or a
+  changed source can still invalidate the work.
 * With project sequences and `COLONYMIND_PROJECT_REPAIR=1`, the first
   reviewer may request a single correction while reporting a concern.
   `repair: part 2` targets the challenged field. Only an independent pair

@@ -89,6 +89,7 @@ class _History:
     parts: list[dict] = field(default_factory=list)
     edit: repair.Edit | None = None
     parallel: bool = False
+    input_wait: bool = False
 
     def step(self, steps, index):
         if index < len(steps):
@@ -101,7 +102,7 @@ class _History:
         return self.parts
 
 
-def _history(ideas, plan, steps, tools, *, through):
+def _history(ideas, plan, steps, tools, *, through, settling=False):
     """Check dependencies in plan order. Independent workers never see a sibling report."""
     from .ideas import digest
 
@@ -125,10 +126,15 @@ def _history(ideas, plan, steps, tools, *, through):
                 or repair.reused(plan, task.hermes_ref)
                 or task.context.get(TYPE) != _binding(plan, kind, target, tools, dependencies)):
             return None
-        if branch and task.status in {"approved", "dispatched"} and not task.outcome:
-            if task.hermes_ref:
-                prior.receipts.add(task.hermes_ref)
-            return prior
+        # Preserve an already dispatched independent draft during a confirmed
+        # input wait. Scheduling and joint review still require ordinary history.
+        if branch:
+            prior.input_wait = bool(settling and task.hermes_kind == "kanban" and task.verified == "hermes_failure"
+                                    and _bound_input(plan, task))
+            if prior.input_wait or (task.status in {"approved", "dispatched"} and not task.outcome):
+                if task.hermes_ref:
+                    prior.receipts.add(task.hermes_ref)
+                return prior
         meta = task.result_metadata or {}
         result = meta.get(TYPE, {})
         if (task.status != "done" or task.outcome != "done" or not task.assigned_at or not task.hermes_ref
@@ -309,7 +315,7 @@ def _admit(ideas, plan, steps, tools, now, index):
     return True
 
 
-def _current(ideas, task, now):
+def _current(ideas, task, now, *, settling=False):
     from .ideas import digest
 
     if (not enabled() or ideas is None or not ideas.owner or not ideas.mind.enabled
@@ -328,7 +334,7 @@ def _current(ideas, task, now):
     if index is None:
         return None
     tools = digest(sorted(ideas.mind.policy.worker_toolsets))
-    history = _history(ideas, plan, steps, tools, through=index)
+    history = _history(ideas, plan, steps, tools, through=index, settling=settling)
     selected = history and history.step(steps, index)
     if not selected or task.context[TYPE] != _binding(plan, *selected, tools, history.dependencies):
         return None
@@ -347,6 +353,12 @@ def input_marker(task, summary):
     return {"input_request": digest([task.id, task.hermes_ref, task.context, summary])}
 
 
+def _bound_input(plan, task):
+    return (task.status == "dispatched" and task.outcome == "blocked" and task.expires_at == plan.expires_at
+            and task.assigned_at and task.hermes_ref and task.result
+            and (task.result_metadata or {}).get(TYPE) == input_marker(task, task.result))
+
+
 def _input_request(ideas, plan, steps, index, task):
     """Identify the blocked draft even if a parallel sibling has since failed its check."""
     from .ideas import digest
@@ -354,11 +366,8 @@ def _input_request(ideas, plan, steps, index, task):
     kind, target = steps[index]
     now = ideas.mind.clock()
     if (kind == sequence.REVIEW or task.type != TYPE or task.source_id != plan.id or task.source_type != plan.type
-            or task.entity_id != ideas.owner or task.status != "dispatched" or task.outcome != "blocked"
-            or task.expires_at != plan.expires_at or task.expires_at <= now
-            or not task.assigned_at or not task.hermes_ref or repair.reused(plan, task.hermes_ref)
-            or task.hermes_ref == plan.hermes_ref or not task.result
-            or (task.result_metadata or {}).get(TYPE) != input_marker(task, task.result)):
+            or task.entity_id != ideas.owner or not _bound_input(plan, task) or task.expires_at <= now
+            or repair.reused(plan, task.hermes_ref) or task.hermes_ref == plan.hermes_ref):
         return False
     stage = _current(ideas, task, now)
     if stage:
@@ -537,19 +546,24 @@ def _assess(ideas, task, fields, receipt, now):
             or task.status != "dispatched"):
         return "receipt"
     try:
-        current_stage = _current(ideas, task, now)
+        current_stage = _current(ideas, task, now, settling=not task.outcome)
         if not current_stage:
             return "stale"
         payload, history = current_stage
-        parts = history.inputs()
         if receipt in history.receipts:
             return "receipt"
     except Exception:
         return "stale"
+    status = _check_fields(task.context[TYPE]["kind"], fields, payload, history)
+    # An unusable draft must still leave the existing input advisory in place.
+    return "stale" if history.input_wait and status != "supported" else status
+
+
+def _check_fields(kind, fields, payload, history):
     if not fields:
         return "format"
+    parts = history.inputs()
     entries = evidence(payload)
-    kind = task.context[TYPE]["kind"]
     if kind == sequence.REVIEW:
         _concern_quotes(fields, parts, entries)
     for entry in entries:
