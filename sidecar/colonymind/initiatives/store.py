@@ -1231,8 +1231,9 @@ class InitiativeStore:
         limit: int = 100,
         recipient: Optional[str] = None,
         types: Optional[List[str]] = None,
+        dedup_keys: Optional[set[str]] = None,
     ) -> List[StoredInitiative]:
-        """Mind rows (those with a ``kind``), newest first; ``recipient`` and ``types`` select before the limit."""
+        """Mind rows, newest first. All filters apply before the limit, including an empty key set."""
         query = "SELECT * FROM generic_initiatives WHERE kind IS NOT NULL"
         params: List[Any] = []
         if recipient:
@@ -1247,12 +1248,38 @@ class InitiativeStore:
         if kind:
             query += f" AND kind IN ({','.join('?' * len(kind))})"
             params.extend(kind)
+        if dedup_keys is not None:
+            if not dedup_keys:
+                return []
+            query += f" AND dedup_key IN ({','.join('?' * len(dedup_keys))})"
+            params.extend(dedup_keys)
         if since is not None:
             query += " AND created_at >= ?"
             params.append(since.isoformat())
         query += " ORDER BY created_at DESC LIMIT ?"
         params.append(max(1, int(limit)))
         return [StoredInitiative.from_row(dict(row)) for row in self._db.execute(query, params).fetchall()]
+
+    def project_window(self, recipient: str, now: datetime, limit: int = 500) -> List[StoredInitiative]:
+        """Find busy offers first, then unexpired project plans in deadline order.
+
+        Only used when the ordinary catalog page fills up. If busy offers alone
+        consume the window, no plan can advance on a partial view of occupancy.
+        Context selects candidates only. The controller checks the sealed plan.
+        """
+        query = """
+            SELECT * FROM generic_initiatives
+            WHERE type = 'grounded_offer' AND kind = 'task' AND entity_id = ?
+              AND (status IN ('proposed','approved','dispatched','acknowledged')
+                   OR (status = 'done' AND decision = 'act' AND julianday(expires_at) >= julianday(?)))
+              AND CASE WHEN json_valid(context) THEN
+                    json_extract(context, '$.idea.project_key') IS NOT NULL AND
+                    (status != 'done' OR json_extract(context, '$.idea.project_execution') IS NOT NULL)
+                  END
+            ORDER BY status = 'done', julianday(expires_at), id LIMIT ?
+        """
+        params = (recipient, now.isoformat(), max(1, int(limit)))
+        return [StoredInitiative.from_row(dict(row)) for row in self._db.execute(query, params)]
 
     def findings(self, states: List[str], types: List[str], limit: int = 500) -> List[StoredInitiative]:
         """Done task rows of ``types`` whose finding outreach (``result_metadata.outreach.state``) is one of

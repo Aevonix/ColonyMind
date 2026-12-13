@@ -243,10 +243,11 @@ def advance(ideas, plans, now, busy, active_keys):
     followups = {}
     flagged = [p for p in pairs if key(p.id, repair.FIRST_REVIEW) in existing and p.context["idea"].get(repair.MARKER)]
     if repair.enabled() and flagged:
-        # One bounded scan, no vault reads for projects without an explicit
-        # continuation. The metadata is a hint. _history reopens the sealed report.
-        for row in ideas.store.intentions(types=[TYPE], recipient=ideas.owner, status=["done"], limit=500,
-                                          since=min(p.created_at for p in flagged)):
+        # Select the exact reviews before limiting. Unrelated completed work
+        # cannot hide a request. _history still reopens the sealed report.
+        reviews = {key(p.id, repair.FIRST_REVIEW) for p in flagged}
+        for row in ideas.store.intentions(types=[TYPE], recipient=ideas.owner, status=["done"], limit=len(reviews),
+                                          dedup_keys=reviews, since=min(p.created_at for p in flagged)):
             choice = (row.result_metadata or {}).get(TYPE, {}).get("repair")
             if isinstance(choice, str) and choice and row.dedup_key == key(row.source_id, repair.FIRST_REVIEW):
                 followups[row.source_id] = choice

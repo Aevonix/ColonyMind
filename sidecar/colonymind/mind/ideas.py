@@ -24,6 +24,7 @@ from .ideas_copy import PROMPT, RETRY_PROMPT, fallback_copy, named, validate_cop
 from .ideas_presentation import BUILD_STATUS, KINDS, presentation
 
 MARKER = "grounded-ideas-v1"
+OFFER_WINDOW = 500
 COPY_VERSION = 2
 MAX_CARDS = 6
 MAX_SOURCES = 48
@@ -395,8 +396,11 @@ class Ideas:
         except Exception:
             return False
 
+    def _offers(self):
+        return self.store.intentions(types=["grounded_offer"], recipient=self.owner, limit=OFFER_WINDOW)
+
     def rows(self):
-        return [r for r in self.store.intentions(types=["grounded_offer"], recipient=self.owner, limit=500) if marked(r)]
+        return [r for r in self._offers() if marked(r)]
 
     def catalog(self):
         return sorted([r for r in self.rows() if not r.context["idea"].get("execution") and not started(r)
@@ -860,14 +864,23 @@ class Ideas:
                 pass
             self.job = None
         retired = False
+        offers = self._offers()
+        rows = [r for r in offers if marked(r)]
+        projects = rows
+        execute = schedule and self.mind.enabled and self.owner and project_execution.enabled()
+        if execute and len(offers) == OFFER_WINDOW:
+            # Keep the catalog and proposal processing bounded independently of
+            # project ownership. Older offers must never be started by this lookup.
+            projects = [r for r in self.store.project_window(self.owner, now, OFFER_WINDOW) if marked(r)]
         busy_projects, plans = set(), []
-        for row in self.rows():
+        for row in projects:
             project = row.context["idea"].get("project_key")
             if project and row.status in {"proposed", "approved", "dispatched", "acknowledged"}:
                 busy_projects.add(project)
             if (project and row.status == "done" and project_execution.protected(row)
                     and row.expires_at and row.expires_at > now):
                 plans.append(row)
+        for row in rows:
             if row.status == "proposed":
                 if row.context["idea"].get("copy") != COPY_VERSION:
                     self.store.transition(row.id, "expired", action="idea_copy_retired", at=now)
@@ -884,15 +897,18 @@ class Ideas:
                 # A started idea the board has not taken yet lapses with its sources, as a passive card does.
                 self.mind.outcomes.record(row.id, status="expired", summary="the idea's sources are no longer current",
                                           by="mind", implicit_verdict=False)
-        if plans and schedule and project_execution.enabled():
+        if plans and execute:
             active_keys = {}
-            for task in self.store.intentions(types=[project_execution.TYPE], recipient=self.owner,
-                                              status=["approved", "dispatched"], limit=500):
+            active_tasks = self.store.intentions(types=[project_execution.TYPE], recipient=self.owner,
+                                                 status=["approved", "dispatched"], limit=OFFER_WINDOW + 1)
+            for task in active_tasks:
                 active = (task.context or {}).get(project_execution.TYPE) or {}
                 if active.get("project") and not project_execution.closed_block(self, task, now):
                     active_keys.setdefault(active["project"], set()).add(task.dedup_key)
             try:
-                project_execution.advance(self, plans, now, busy_projects, active_keys)
+                # The extra row signals incomplete occupancy. Hold all new steps until it fits.
+                if len(active_tasks) <= OFFER_WINDOW:
+                    project_execution.advance(self, plans, now, busy_projects, active_keys)
             except Exception as error:
                 logger.warning("project follow-through held (%s)", type(error).__name__)
             busy_projects.update(active_keys)

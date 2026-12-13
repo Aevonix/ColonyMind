@@ -286,9 +286,18 @@ reports and the review must cite the added material. Recovered drafts
 carry a warning to verify the facts. Distinct receipts and source excerpts
 alone do not establish correctness.
 
-Use `tests/test_commitment_project_capture.py`, `tests/test_project_sequence.py`
-and `tests/test_project_repair.py` from the sidecar test suite to exercise
-these options, including restart, rollback, budget and stale input cases.
+When the ordinary offer catalog fills up, the scheduler checks a separate
+window of up to 500 project offers for the same owner. Busy offers take
+priority, then unexpired plans in deadline order. A plan can resume even
+if unrelated work has pushed it out of the catalog. The scheduler retrieves
+the exact first review by its task key and checks the sealed evidence again.
+It holds new steps when the active task list exceeds 500. An old proposal
+cannot start through this lookup.
+
+Use `tests/test_commitment_project_capture.py`, `tests/test_project_sequence.py`,
+`tests/test_project_repair.py` and `tests/test_project_continuity.py` from the
+sidecar test suite to exercise restart, rollback, budget, occupancy, backlog
+and stale input cases.
 
 In incremental discovery, a newly captured undated commitment with a
 project ID and a source turn can wait until ten minutes after creation
