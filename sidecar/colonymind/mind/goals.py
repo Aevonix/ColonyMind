@@ -136,7 +136,7 @@ class Goals:
         if not research_plan.sequential(plan):
             return True
         horizon = goal.due_at or goal.expires_at
-        if horizon is not None and horizon <= now:
+        if row.verdict in research_review.NEGATIVE or (horizon is not None and horizon <= now):
             return False
         other = [step for step in self.steps(goal) if step.id != row.id]
         index = research_plan.progress(plan, other)
@@ -287,8 +287,9 @@ class Goals:
         plan = plan_of(goal)
         # Recompute from the original rows to account for corrections since settlement.
         review = research_review.checkpoint(plan, steps) if research_plan.sequential(plan) else None
-        if review and "replication" in review and goal.verdict in research_review.NEGATIVE:
-            review.update(replication="invalidated", stopped="corrected goal")
+        if review and "replication" in review and not goal_continuity.supported(self.store, goal):
+            reason = "corrected goal" if goal.verdict in research_review.NEGATIVE else "invalidated predecessor"
+            review.update(replication="invalidated", stopped=reason)
         return {
             **({"research_review": review} if review else {}),
             **({"progress": goal_continuity.progress(goal, steps, self.clock())}

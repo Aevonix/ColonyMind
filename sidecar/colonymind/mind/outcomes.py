@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
-from . import project_execution, research_plan, research_replication, research_review
+from . import goal_continuity, project_execution, research_plan, research_replication, research_review
 from .answers import EXPLICIT, PATHS as ANSWER_PATHS
 from .rank import CHECK_IN_TYPES, OUTREACH_ANSWER, OUTREACH_TOPIC, OUTREACH_TYPES
 
@@ -448,7 +448,12 @@ class Outcomes:
             if outcome == "done":
                 previous = [step for step in self.store.goal_steps(row.parent_goal_id) if step.id != row.id]
                 receipt = updates.get("hermes_ref", row.hermes_ref)
-                assessment = research_review.assessment(row, parsed, previous, receipt)
+                # A previously dispatched check can return after a correction to a predecessor.
+                if research_plan.replica(context) and not goal_continuity.supported(
+                        self.store, self.store.get(row.parent_goal_id)):
+                    assessment = "prerequisite_lost"
+                else:
+                    assessment = research_review.assessment(row, parsed, previous, receipt)
             review = {"assessment": assessment, "gap": bool(parsed.gap)}
             check_result = assessment in {"source_supplied", "report_only", research_replication.CORROBORATED}
             if check_result and context.get(research_replication.ROLE) == research_replication.PRIMARY:

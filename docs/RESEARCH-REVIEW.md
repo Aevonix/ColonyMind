@@ -42,6 +42,10 @@ gap: none
 
 The sidecar compares the reports itself. A worker's own verdict has no weight. The independent run needs a distinct task receipt and a source identifier with a locator or reproducible observation. Another path on the same web host and another page in the same identified record count as the same source. The check also compares the new identifier against identifiable earlier collection sources. Use a stable identifier before `|` and put the page or location after it.
 
+When citing several records, use a separate `evidence` line for each record or a JSON array. Commas can be part of a title or locator. The first four entries can support a finding. Any later entries can only rule out a duplicate in a later check. A verifier can cite an earlier source alongside a new source with a locator. A second citation of the old source alone cannot corroborate the answer. The check treats `Deed #47` and `Deed 47` as the same record. Distinct identifiers do not guarantee independent authorship or data.
+
+A revised finding needs its own citations. A correction to the active goal or an earlier step can invalidate a dependent check after approval, after dispatch or after closure. A completed goal retains its original closure record for audit. Its current review and any trial credit depend on the evidence that remains eligible. Expiry of a follow-up window alone does not revoke a valid result.
+
 | Current review | Meaning |
 | --- | --- |
 | `pending` | The check is still outstanding. |

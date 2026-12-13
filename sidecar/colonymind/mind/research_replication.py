@@ -17,6 +17,7 @@ CHECK = "replicate"
 PRIMARY = "claim"
 PROVISIONAL = "provisional"
 CORROBORATED = "corroborated"
+MAX_SUPPORT = 4
 REASONS = {
     "unresolved": "independent check inconclusive",
     "same_source": "no distinct source",
@@ -61,6 +62,14 @@ def _answer(value):
     return value if any(c.isdigit() for c in value) else value.casefold()
 
 
+def same_answer(previous, current):
+    """Formatting-only edits may retain a citation. Keep signs, digits and units significant."""
+    if previous == current:
+        return True
+    key = _answer(previous)
+    return bool(key and key == _answer(current))
+
+
 _UNUSABLE = {
     "", "n a", "na", "null", "unknown", "none", "missing", "unavailable", "no evidence",
     "source", "no source", "source unavailable", "no support", "evidence", "locator", "not available",
@@ -85,12 +94,24 @@ def _identifier(value):
         if url.scheme not in ("https", "http") or "." not in host or any(c.isspace() for c in name):
             return ""
         return host
+    # "Deed #47" and "Deed 47" name one record. Keep numeric IDs after a
+    # label, without turning URL fragments or sections of record 13#4 into IDs.
+    if not re.search(r"[/\\]|\.\w+\s*#\d+$", name):
+        name = re.sub(r"(?<=[^\W\d_])\s*#(?=\d+$)", " ", name)
     key = _key(re.split("[?#]", name)[0])
     return "" if len(key) < 3 or key in _UNUSABLE else key
 
 
-def _source(report):
-    identifier, _, locator = report.evidence.partition("|")
+def _prior(evidence):
+    identifier = evidence.partition("|")[0].strip()
+    # Collection notes may use a URL followed by prose instead of a pipe.
+    if identifier.lower().startswith(("https://", "http://")):
+        identifier = identifier.split()[0].rstrip(",")
+    return _identifier(identifier)
+
+
+def _source(report, evidence):
+    identifier, _, locator = evidence.partition("|")
     source = _identifier(identifier)
     answer = _key(report.finding)
     if "|" in locator or locator.lstrip().startswith("<") or answer in _UNUSABLE:
@@ -110,10 +131,13 @@ def compare(earlier, claim, report, receipt, *, prior_evidence=()):
     if report.gap or claim.gap:
         return "unresolved"
     first, second = _answer(claim.finding), _answer(report.finding)
-    left, right = _source(claim), _source(report)
+    left = {_source(claim, s) for s in claim.sources[:MAX_SUPPORT]} - {""}
+    right = {_source(report, s) for s in report.sources[:MAX_SUPPORT]} - {""}
     if not all((first, second, left, right)):
         return "unresolved"
-    if left == right or any(right == _identifier(item.partition("|")[0]) for item in prior_evidence):
+    # A repeated citation adds no support. A distinct, well-located one still can.
+    used = left | {_prior(s) for s in claim.sources} | {_prior(s) for s in prior_evidence}
+    if not right - used:
         return "same_source"
     if first != second:
         return "conflict"

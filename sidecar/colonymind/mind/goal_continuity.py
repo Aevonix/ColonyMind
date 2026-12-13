@@ -80,13 +80,23 @@ def _current(store, marker):
     return True
 
 
-def current(store, state, goal, now):
+def supported(store, goal):
+    """A correction follows the evidence chain. A quiet interest or elapsed horizon does not."""
+    if not goal or goal.verdict in research_review.NEGATIVE:
+        return False
     marker = (goal.context or {}).get(FIELD)
+    return not marker or _current(store, marker)
+
+
+def current(store, state, goal, now):
+    context = goal.context or {}
+    marker = context.get(FIELD)
     if not marker:
-        return True
-    topic = (goal.context or {}).get("topic")
+        # A correction can arrive after approval or just before the last result closes the goal.
+        return not research_plan.sequential(context.get("plan")) or supported(store, goal)
+    topic = context.get("topic")
     return (bool(topic) and _owner_interest(state, topic) and now < datetime.fromisoformat(marker["until"])
-            and _current(store, marker))
+            and supported(store, goal))
 
 
 def key(marker):

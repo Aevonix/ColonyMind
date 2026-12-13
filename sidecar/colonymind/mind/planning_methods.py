@@ -15,7 +15,7 @@ import logging
 from colonymind.config import env_bool
 from colonymind.initiatives.models import MIND_ACTIVE_STATUSES
 
-from . import research_review, strategy
+from . import goal_continuity, research_plan, research_review, strategy
 from .trial_cases import METHOD_CRITICAL, digest
 
 log = logging.getLogger(__name__)
@@ -86,6 +86,11 @@ class Methods:
             reviewed = research_review.read(step.result, result, context={research_review.EVIDENCE_VERSION: 1})
             if not reviewed.usable:
                 return "missing_evidence"
+        plan = (row.context or {}).get("plan") if row.kind == "goal" else None
+        if research_plan.sequential(plan) and (
+            not goal_continuity.supported(self.mind.store, row) or not research_plan.satisfied(plan, steps)
+        ):
+            return "invalidated_sequence"
         return "checked"
 
     @_safe()

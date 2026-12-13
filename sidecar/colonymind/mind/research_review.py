@@ -6,7 +6,7 @@ from their original rows so an owner's correction invalidates a chain.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 
@@ -36,6 +36,12 @@ class Report:
     evidence: str = ""
     gap: str = ""
     unsupported: bool = False
+    evidence_items: tuple[str, ...] = ()
+
+    @property
+    def sources(self):
+        """Retain citation boundaries for replication. Commas in record names and locators are data."""
+        return self.evidence_items or (self.evidence,)
 
     @property
     def usable(self):
@@ -67,21 +73,41 @@ def _normalized(raw):
     return " ".join(re.findall(r"[^\W_]+", raw.casefold())) if isinstance(raw, str) else ""
 
 
-def read(summary, result, *, context=None):
-    """Use the step's saved policy for settlement and replay. Unversioned reports stay compatible."""
-    text = (summary or "").strip()
-    fields = {k.lower(): v for k, v in FIELDS.findall(text)}
+def _fields(text, required):
     if text.startswith("{"):
         try:
             parsed = json.loads(text)
         except (ValueError, RecursionError):
-            parsed = None
-        if isinstance(parsed, dict):
-            fields = parsed
-        else:
-            fields = {}
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    lines = [(k.lower(), v) for k, v in FIELDS.findall(text)]
+    if not required:
+        return dict(lines)
+    # A revised answer does not inherit the preceding answer's citations.
+    starts = [i for i, (key, _) in enumerate(lines) if key == "finding"]
+    if len(starts) > 1:
+        lines = lines[starts[-1]:]
+    fields = dict(lines)
+    key = "evidence" if "evidence" in fields else "source"
+    items = [v for k, v in lines if k in {"evidence", "source"}]
+    if len(items) > 1:
+        # Keep a trailing disclaimer authoritative over preceding lines, including aliases.
+        last = items[-1]
+        fields[key] = items if _value(last) and _normalized(last) not in NO_SUPPORT else last
+    return fields
+
+
+def read(summary, result, *, context=None):
+    """Use the step's saved policy for settlement and replay. Unversioned reports stay compatible."""
     required = (context or {}).get(EVIDENCE_VERSION) == 1
+    fields = _fields((summary or "").strip(), required)
     if isinstance(result, dict):
+        if required and "finding" in result:
+            previous = _value(fields.get("finding"))
+            if previous and not replication.same_answer(previous, _value(result["finding"])):
+                # A structured correction follows the same rule as a second finding line.
+                fields.pop("source", None)
+                fields.pop("evidence", None)
         if required and "source" in result:
             fields.pop("evidence", None)  # An explicit structured source supersedes inline evidence.
         fields.update(result)
@@ -89,9 +115,12 @@ def read(summary, result, *, context=None):
     finding = _value(fields.get("finding"))
     gap = fields.get("gap")
     if required:
-        sources = raw[:4] if isinstance(raw, list) else [raw]
+        sources = raw if isinstance(raw, list) else [raw]
         invalid = NO_SUPPORT | EMPTY | {"n a", _normalized(finding)}
-        evidence = ", ".join(s for s in map(_value, sources) if _normalized(s) not in invalid)
+        # Preserve every cited identity for duplicate detection. Only the original
+        # bounded prefix can provide affirmative evidence or reach the displayed answer.
+        supported = tuple(s if _normalized(s) not in invalid else "" for s in map(_value, sources))
+        evidence = ", ".join(filter(None, supported[:replication.MAX_SUPPORT]))
         # An explicit admission of missing support is different from a harmless "gap: none".
         missing = _normalized(gap) in NO_SUPPORT
         reported_gap = gap if missing else _value(gap)
@@ -101,7 +130,7 @@ def read(summary, result, *, context=None):
                 reported_gap = reported_gap or "unspecified gap"
             else:
                 reported_gap = ""
-        return Report(finding, evidence, reported_gap, missing or not evidence)
+        return Report(finding, evidence, reported_gap, missing or not evidence, supported)
     if isinstance(raw, list):
         raw = ", ".join(filter(None, map(_value, raw[:4])))
     evidence = _value(raw)
@@ -114,7 +143,17 @@ def accepted(row):
     if (row.status != "done" or row.outcome != "done" or row.verified not in {"check", "owner"}
             or row.verdict in NEGATIVE):
         return None
-    report = read(row.result, (row.result_metadata or {}).get("result"), context=getattr(row, "context", None))
+    metadata = row.result_metadata or {}
+    context = getattr(row, "context", None) or {}
+    report = read(row.result, metadata.get("result"), context=context)
+    if context.get(replication.ROLE) == replication.PRIMARY and metadata.get("worker_summary"):
+        # Settlement joins the primary sources for display. Recover only the boundaries,
+        # and only while the original report agrees with the current citation text.
+        original = read(metadata["worker_summary"], metadata.get("result"), context=context)
+        if original.unsupported and original.finding == report.finding:
+            return None  # Older joined summaries could pair a revision with obsolete support.
+        if original.evidence == report.evidence and len(original.sources) > 1:
+            report = replace(report, evidence_items=original.sources)
     return report if report.usable else None
 
 
@@ -131,7 +170,7 @@ def assessment(row, report, earlier, receipt):
     if not reports or not all(reports):
         return "prerequisite_lost"
     return replication.compare(earlier, reports[-1], report, receipt,
-                               prior_evidence=(entry.evidence for entry in reports[:-1]))
+                               prior_evidence=(s for entry in reports[:-1] for s in entry.sources))
 
 
 def checkpoint(plan, steps):
