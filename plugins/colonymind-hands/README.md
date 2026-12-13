@@ -33,6 +33,7 @@ Hermes loads this source package through its plugin manifest.
 | Module | Responsibility |
 |---|---|
 | `wrap.py` | delegation wrapping |
+| `native_compat.py` | Hermes 0.23 and 1.0 delegation imports and registry bindings |
 | `dispatch.py` | shared detached dispatch |
 | `spool.py` | durable event spooling |
 | `budgets.py` | attempt budgets and state clocks |

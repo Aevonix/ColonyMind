@@ -128,8 +128,8 @@ def test_standing_revoked_after_plan_must_not_dispatch(setup, monkeypatch):
 def test_real_front_and_native_context_allow_group_pickup(setup, tmp_path, monkeypatch, chat_type):
     import importlib
     import gateway.session_context as session_context
-    import tools.delegate_tool_dispatch as native_dispatch
     runtime, native, _, c, http, package = setup
+    native_dispatch = importlib.import_module(package.__name__ + '.native_compat').module('batch')
     sessions, handles = sessions_for(runtime, tmp_path, monkeypatch, chat_type=chat_type)
     chat_id = sessions.get('owner-session').chat_id
     parent=Parent()

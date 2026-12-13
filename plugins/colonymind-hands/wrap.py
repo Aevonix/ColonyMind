@@ -8,6 +8,8 @@ from inspect import signature
 import json
 from typing import Any, Protocol
 
+from . import native_compat
+
 # Her task fields (design 6.2), shown on delegate_task's task items so the front can set them: Hermes' own schema
 # advertises only goal, context, output_schema, images and group, so without these every hand was a deep hand
 # (read-only tools) with no acceptance check fixed before work. Values follow the controller's wire contract.
@@ -62,12 +64,11 @@ def get_route_resolver() -> RouteResolver | None:
 def resolve(role: str, effort: int) -> Mapping[str, Any]:
     if _route_resolver is not None:
         return _route_resolver(role, effort)
-    from tools.delegate_tool_config import _load_config
-    return dict(_load_config())
+    return dict(native_compat.module('config')._load_config())
 
 
 def install(runtime):
-    """Wrap only the module attribute, with the pinned call signature preserved."""
+    """Preserve the native signature across the agent and registry entry points."""
     module = runtime.native.delegate_module
     original = getattr(module.delegate_task, '_hands_native', module.delegate_task)
     if getattr(original, '_hands_runtime', None) is runtime:
@@ -107,7 +108,7 @@ def install(runtime):
             return json.dumps({'error':'hands dispatch refused', 'reason':type(exc).__name__, 'retry':False})
 
     delegate_task._hands_runtime = runtime
-    module.delegate_task = delegate_task
+    native_compat.replace_delegate(module, delegate_task)
     runtime.wrapper = delegate_task
     extend_schema(runtime)
 

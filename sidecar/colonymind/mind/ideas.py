@@ -14,9 +14,12 @@ import json
 import logging
 import math
 import re
+import sqlite3
 from typing import Any
 
 from colonymind.mind.rank import Candidate, rank
+from colonymind.secrets.vault import VaultUnavailable
+from . import project_execution, project_repair, project_sequence
 from .ideas_copy import PROMPT, RETRY_PROMPT, fallback_copy, named, validate_copy
 from .ideas_presentation import BUILD_STATUS, KINDS, presentation
 
@@ -57,12 +60,24 @@ FAMILIES = {
 }
 
 
+def template(family, project=None):
+    if project:
+        from .project_ideas import TEMPLATE
+        return TEMPLATE
+    return FAMILIES[family]
+
+
 def dumps(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
 
 def digest(value):
     return hashlib.sha256(dumps(value).encode()).hexdigest()
+
+
+def _discovery_key(owner, commitment_id):
+    """Stable across work families and switches between discovery modes."""
+    return digest([owner, "discovery", [("owner", "", commitment_id)]])
 
 
 class AnswerUnavailable(ValueError):
@@ -268,21 +283,30 @@ class Ideas:
             self.trigger(now)
         return {"retained": len(sources), "changed": changed}
 
-    def evidence(self, now):
+    def evidence(self, now, *, batch=None, connectors_only=False):
         sources = []
-        for source in self.sources():
+        for source in self.sources() if batch is None else ():
             if self.source_current(source, now):
                 value = self.open(source["private"])
                 sources.append({**source, **({"thread_version": self.thread_version(source)} if source["tool"] == "gmail_get" else {}),
                                 "text": dumps(value), "value": value})
         commitments = self.mind.commitments
-        if commitments is not None:
-            for item in commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=16)["commitments"]:
+        if commitments is not None and not connectors_only:
+            rows = batch.rows if batch is not None else commitments.list(
+                person_id=self.owner, status=["pending", "overdue"], limit=16)["commitments"]
+            # A rollback to classic must respect cards already issued by discovery,
+            # including dismissals. Keep those actions out of synthesis entirely.
+            issued = self.store.issued_idea_actions(self.owner) if batch is None and rows else ()
+            for item in rows:
+                if issued and _discovery_key(self.owner, item["id"]) in issued:
+                    continue
                 # Canonical commitment revisions are re-read on publication/read/Build.
                 sources.append({"key": "commitment:" + item["id"], "revision": digest(item),
                                 "tool": "commitment", "provider_id": item["id"], "action_id": item["id"],
                                 "account": "owner", "text": dumps(item), "value": item,
-                                "read_at": now.isoformat(), "due_at": item.get("due_at")})
+                                "read_at": now.isoformat(), "due_at": item.get("due_at"),
+                                **({"discovered": True} if batch is not None else {}),
+                                **({"project": batch.project} if batch is not None and batch.project else {})})
         return sources[:64]
 
     def thread_version(self, source):
@@ -297,8 +321,25 @@ class Ideas:
         if source["tool"] == "commitment":
             if self.mind.commitments is None:
                 return False
-            rows = self.mind.commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=100)["commitments"]
-            return any(r["id"] == source["provider_id"] and digest(r) == source["revision"] for r in rows)
+            if not callable(getattr(self.mind.commitments, "get", None)):
+                # Older connectors expose only the filtered listing.
+                rows = self.mind.commitments.list(person_id=self.owner, status=["pending", "overdue"], limit=100)["commitments"]
+                row = next((r for r in rows if r["id"] == source["provider_id"]), None)
+            else:
+                row = self.mind.commitments.get(source["provider_id"])
+                if not row or row.get("person_id") != self.owner or row.get("status") not in {"pending", "overdue"}:
+                    return False
+            if not row or digest(row) != source["revision"]:
+                return False
+            if source.get("discovered") and fresh:
+                from .idea_discovery import eligibility
+                if self.store.covered_commitments({row["id"]}):
+                    return False
+                if source.get("project"):
+                    from . import project_ideas
+                    return project_ideas.current(source["project"], row, self.owner, now)
+                return eligibility(row, self.owner, now) is None
+            return True
         read = instant(source.get("read_at"))
         if read is None or (fresh and not timedelta(0) <= now - read < timedelta(hours=24)):
             return False
@@ -316,6 +357,11 @@ class Ideas:
         return source["ref"] in refs
 
     def valid(self, row, *, now=None, accepted=False, current=None):
+        # Presentation, Build and worker handoff require a positive check.
+        return self._validity(row, now=now, accepted=accepted, current=current) is True
+
+    def _validity(self, row, *, now=None, accepted=False, current=None) -> bool | None:
+        """Only the scheduler distinguishes an inaccessible pending project from a stale one."""
         if not marked(row) or row.entity_id != self.owner:
             return False
         idea = row.context["idea"]
@@ -325,11 +371,27 @@ class Ideas:
         now = now or self.mind.clock()
         # Accepted work has its own frozen receipt; stale source-derived copy
         # and results are never disclosed after correction or erasure.
-        if not accepted and (row.expires_at is None or row.expires_at <= now):
+        waiting = idea.get("project_key") and row.status in {"proposed", "approved"}
+        if (waiting or not accepted) and (row.expires_at is None or row.expires_at <= now):
             return False
         try:
             current = current or self.source_current  # a caller may share one per-request memo
-            return all(current(s, now, fresh=not accepted) for s in self.open(idea["private"])["sources"])
+            from . import project_resume
+            sealed = self.open(idea["private"])
+            if not project_resume.current(self, row, sealed, now if row.status != "done" else None):
+                return False
+            sources = sealed["sources"]
+            # Apply current discovery rules to waiting classic commitment cards.
+            # Leave accepted receipts and mixed connector evidence unchanged.
+            if row.status in {"proposed", "approved"} and all(s["tool"] == "commitment" for s in sources):
+                from .idea_discovery import enabled
+                if enabled():
+                    sources = [{**s, "discovered": True} for s in sources]
+            return all(current(s, now, fresh=not accepted or bool(s.get("discovered") and row.status == "approved"))
+                       for s in sources)
+        except (VaultUnavailable, sqlite3.OperationalError):
+            # Discovery has consumed this revision. Wait on the same row and deadline.
+            return None if waiting else False
         except Exception:
             return False
 
@@ -340,7 +402,7 @@ class Ideas:
         return sorted([r for r in self.rows() if not r.context["idea"].get("execution") and not started(r)
                        and self.valid(r)], key=lambda r: (-r.priority, r.id))[:MAX_CARDS]
 
-    def card(self, row):
+    def card(self, row, *, released=None):
         payload = self.open(row.context["idea"]["private"])
         execution = row.context["idea"].get("execution") or {}
         state = execution.get("status") if execution.get("taskId") else None
@@ -361,7 +423,8 @@ class Ideas:
                 **({k: execution[k] for k in ("executionId", "taskId") if k in execution} if execution.get("taskId") else {}),
                 **({"result": self.open(execution["result_ref"])} if execution.get("result_ref") else {}),
                 # A started idea's result is what its task reported.
-                **({"result": {"packet": row.result}} if started(row) and row.status == "done" and row.result else {})}
+                **({"result": {"packet": project_execution.packet(self, row, released=released)}}
+                   if started(row) and row.status == "done" and row.result else {})}
 
     def start(self, row, now):
         """Decide a passive card by the mind's authority (``Authority.decide``, on the worker's toolsets): work the
@@ -384,7 +447,8 @@ class Ideas:
             if row.decision_reason != reason:
                 self.store.update(row.id, decision_reason=reason)
             return None
-        self.store.update(row.id, description=FAMILIES[payload["family"]][0], success_check=RESULT_CHECK)
+        step = template(payload["family"], payload.get("project"))[0]
+        self.store.update(row.id, description=step, success_check=RESULT_CHECK)
         updated = self.mind._apply_decision(self.store.get(row.id), verdict, now, reconsidered=False)
         return self.store.update(updated.id, expires_at=row.expires_at) if updated is not None else None
 
@@ -392,13 +456,23 @@ class Ideas:
         """The body of a started idea's board task; None while its sources are not current (nothing is handed out)."""
         from .ideas_build import task_brief
         try:
-            return task_brief(self.open(row.context["idea"]["private"])) if self.valid(row) else None
+            if row.type == project_execution.TYPE:
+                return project_execution.brief(self, row, self.mind.clock())
+            if not self.valid(row):
+                return None
+            offer = project_execution.protected(row) and project_execution.enabled()
+            return task_brief(self.open(row.context["idea"]["private"]), offer=offer)
         except Exception:
             return None
+
+    def project_current(self, row):
+        return project_execution.current(self, row, self.mind.clock(), retain_approval=True)
 
     def lineage(self, row):
         """The ledger sources a started idea's memory entries are bound to, so erasing one erases them: () for any
         other row, None once the idea's sources are no longer current."""
+        if row.type == project_execution.TYPE:
+            return None  # Private artifacts are retrieved on the current card, never via stale recall.
         if not started(row):
             return ()
         try:
@@ -416,6 +490,8 @@ class Ideas:
         if not isinstance(ids, list) or not 1 <= len(ids) <= 6 or len(set(ids)) != len(ids) or not set(ids) <= by_id.keys():
             raise ValueError("unsupported_sources")
         chosen = [by_id[i] for i in ids]
+        from . import project_ideas
+        project = project_ideas.check_offer(offer, sources, chosen)
         commitment_only = all(s["tool"] == "commitment" for s in chosen)
         relevant = [s for s in sources if s in chosen or any(
             s["tool"] == c["tool"] == "gmail_get" and s["account"] == c["account"]
@@ -460,7 +536,7 @@ class Ideas:
         if not all(self.source_current(s, now) for s in chosen):
             raise ValueError("stale_sources")
         family = offer["family"]
-        step, summary, result, optional, optional_summary, optional_result = FAMILIES[family]
+        step, summary, result, optional, optional_summary, optional_result = template(family, project)
         content = None
         reason = "copy_missing"
         if "content" in offer:
@@ -503,17 +579,29 @@ class Ideas:
         identities = {(s["account"], s.get("server", ""), s["action_id"]) for s in primary}
         if len(identities) != 1:
             raise ValueError("ambiguous_action_identity")
-        key = digest([self.owner, family, sorted(identities)])
+        # One discovered commitment is a single opportunity even if the model
+        # proposes two different work families for the very same evidence.
+        key = (_discovery_key(self.owner, primary[0]["action_id"]) if all(s.get("discovered") for s in chosen)
+               else digest([self.owner, family, sorted(identities)]))
+        if project:
+            key = digest([self.owner, project, sorted(s["action_id"] for s in chosen)])
         # A past commitment deadline leaves an open obligation actionable.
         # Connector-backed offers retain their existing deadline cutoff.
-        expires = min([now + timedelta(hours=24)] + [d for s in chosen if (d := instant(s.get("due_at")))
+        sequence = (project and project_execution.enabled() and project_sequence.enabled()
+                    and getattr(self.mind, "level", None) == "trusted")
+        lifetime = timedelta(days=7 if sequence else 1)
+        expires = min([now + lifetime] + [d for s in chosen if (d := instant(s.get("due_at")))
                       and (not commitment_only or d > now)])
         if expires <= now:
             raise ValueError("deadline_passed")
         return dict(family=family, content=content, items=items,
                     quotes=[{"sourceId": fact["sourceId"], "quote": fact["quote"]} for fact in facts],
                     sources=[{k: v for k, v in s.items() if k not in {"text", "value"}} for s in chosen],
-                    action_key=key, expires=expires.isoformat(), generated_at=now.isoformat())
+                    action_key=key, expires=expires.isoformat(), generated_at=now.isoformat(),
+                    **({project_sequence.MARKER: 1} if sequence else {}),
+                    **({project_repair.MARKER: 1} if sequence and project_repair.enabled() else {}),
+                    **({project_sequence.PARALLEL: 1} if sequence and project_sequence.parallel_enabled() else {}),
+                    **({"project": project} if project else {}))
 
     def publish(self, offers, sources, now, *, copy_failures=None):
         candidates = []
@@ -536,9 +624,23 @@ class Ideas:
         published = []
         for candidate, score in rank(candidates, feedback=getattr(self.mind, "feedback", None)):
             payload = candidate.extra
+            coverage = {}
+            if payload.get("project"):
+                actions = [_discovery_key(self.owner, s["action_id"]) for s in payload["sources"]]
+                if self.store.issued_idea_actions(self.owner).intersection(actions):
+                    continue
+                coverage.update(covered_actions=actions, project_key=payload["project"])
+                if project_execution.enabled() and getattr(self.mind, "level", None) == "trusted":
+                    coverage[project_execution.TYPE] = project_execution.VERSION
+                    if payload.get(project_sequence.MARKER):
+                        coverage[project_sequence.MARKER] = 1
+                        if payload.get(project_repair.MARKER):
+                            coverage[project_repair.MARKER] = 1
+                        if payload.get(project_sequence.PARALLEL):
+                            coverage[project_sequence.PARALLEL] = 1
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]
             for row in previous:
-                if row.status == "proposed" and not self.valid(row, now=now):
+                if row.status == "proposed" and self._validity(row, now=now) is False:
                     self.store.transition(row.id, "expired", action="idea_expired", at=now)
             previous = [self.store.get(r.id) for r in previous]
             if any(r.status != "expired" for r in previous):
@@ -560,7 +662,7 @@ class Ideas:
                 status="proposed", dedup_key=key, recipient=self.owner, priority=score, created_at=now,
                 expires_at=instant(payload["expires"]), context={"idea": {"generator": MARKER, "owner": self.owner,
                     "action_key": payload["action_key"], "copy": COPY_VERSION,
-                    "revision": digest(payload), "private": private}})
+                    "revision": digest(payload), "private": private, **coverage}})
             if outcome == "created":
                 published.append(row.id)
         logger.info("Ideas copy counts: supplied=%d rejected=%d fallback=%d",
@@ -580,7 +682,9 @@ class Ideas:
             parts[n % SYNTHESIS_CALLS] += group
         return parts
 
-    async def refresh(self, now, generation):
+    async def refresh(self, now, generation, *, batch=None):
+        from . import idea_discovery
+
         fingerprint = ""
         calls = 0
         published = []
@@ -615,7 +719,7 @@ class Ideas:
                 self.store.update(cost_row.id, cost_tokens=cost_tokens)
 
         try:
-            sources = self.evidence(now)
+            sources = self.evidence(now, batch=batch, connectors_only=batch is None and idea_discovery.enabled())
             bounded, used = [], 0
             for source in sources:
                 size = len(dumps(source["value"]).encode())
@@ -625,7 +729,16 @@ class Ideas:
             sources = bounded
             fingerprint = digest([(s["key"], s["revision"]) for s in sources])
             if sources and self.mind.router is not None:
-                deadline = self.mind.router.function_deadline_seconds(context={"task": "mind_deliberate"}) \
+                from colonymind.config import env_bool
+                from . import project_connection, project_ideas
+
+                if batch is not None and batch.project and env_bool("COLONYMIND_PROJECT_CONNECTION"):
+                    if not await project_connection.should_plan(sources, complete):
+                        return published
+                    if not self.mind.enabled:
+                        return published
+                route = project_ideas.synthesis_context(batch)
+                deadline = self.mind.router.function_deadline_seconds(context=route) \
                     if hasattr(self.mind.router, "function_deadline_seconds") else None
                 if (isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline)
                         or not 0 < deadline):
@@ -633,13 +746,18 @@ class Ideas:
                 offers, error = [], None
                 chunks = self.chunks(sources)
                 per_call = "up to three" if len(chunks) > 1 else "up to six"
+                prompt = named(PROMPT.replace("up to six", per_call))
+                if batch is not None and batch.project:
+                    prompt = prompt.replace("up to six useful unresolved personal work offers",
+                                            "at most one project plan").replace(
+                        "packet|renewal|document|calendar", "packet") + project_ideas.GUIDANCE
                 for chunk in chunks:
                     try:
                         response = await complete(
-                            messages=[{"role": "system", "content": named(PROMPT.replace("up to six", per_call))},
+                            messages=[{"role": "system", "content": prompt},
                                       {"role": "user", "content": dumps([{k: s[k] for k in ("key", "tool", "account", "value")}
                                                                          for s in chunk])}],
-                            context={"task": "mind_deliberate", "max_output_tokens": 4000,
+                            context={**route, "max_output_tokens": 4000,
                                      "workload": "background"}, deadline=deadline)
                         usage = {"tokens": response.usage, "cost_usd": response.cost_usd, "model": response.model_id}
                         result = answer(response.content, "offers")
@@ -647,8 +765,10 @@ class Ideas:
                             raise ValueError("invalid_batch")
                         # An offer may cite only the sources its own call saw; publish ranks across calls.
                         seen = {s["key"] for s in chunk}
-                        offers += [o for o in result["offers"] if isinstance(o, dict) and isinstance(o.get("sourceIds"), list)
-                                   and all(isinstance(i, str) and i in seen for i in o["sourceIds"])]
+                        for offer in result["offers"]:
+                            if (isinstance(offer, dict) and isinstance(offer.get("sourceIds"), list)
+                                    and all(isinstance(i, str) and i in seen for i in offer["sourceIds"])):
+                                offers.append(project_ideas.assemble(offer, chunk, route, response))
                     except asyncio.CancelledError:
                         raise
                     except Exception as chunk_error:
@@ -673,7 +793,7 @@ class Ideas:
                                               "anchor": offer.get("anchor"), "facts": [f.get("quote") for f in offer.get("facts", [])
                                                                                        if isinstance(f, dict)],
                                               "rejected": reason} for i, (offer, reason) in enumerate(failures)])}],
-                                context={"task": "mind_deliberate", "max_output_tokens": 4000,
+                                context={**route, "max_output_tokens": 4000,
                                          "workload": "background"}, deadline=deadline)
                             copies = answer(response.content, "copies").get("copies")
                             if not isinstance(copies, list):
@@ -709,16 +829,24 @@ class Ideas:
                 failure = "partial"  # published what verified; the failed group retries after RETRY_AFTER
             meta = self.meta()
             failures = (int(meta.get("consecutive_failures", 0)) + 1 if failure not in (None, "cancelled") else 0)
-            if failure != "cancelled":
+            if failure != "cancelled" and batch is None:
                 meta["consecutive_failures"] = failures
             day = now.astimezone(self.mind.tz).date().isoformat()
             days = meta.get("calls_per_day", {})
             days[day] = days.get(day, 0) + calls
-            meta.update(calls_per_day=dict(sorted(days.items())[-32:]), last_refresh={"at": now.isoformat(),
-                "model_calls": calls, "cost_tokens": cost_tokens, "input_watermark": fingerprint, "published": len(published), "failure": failure,
-                "synthesis_failures": chunk_failures, "unparsed_replies": shapes, "finished_at": self.mind.clock().isoformat(), **retry, **usage})
-            if failure != "cancelled" and meta.get("generation", 0) == generation:
-                meta.pop("pending_at", None)
+            meta["calls_per_day"] = dict(sorted(days.items())[-32:])
+            report = {"at": now.isoformat(), "finished_at": self.mind.clock().isoformat(),
+                      "model_calls": calls, "cost_tokens": cost_tokens, "input_watermark": fingerprint,
+                      "published": len(published), "failure": failure, "synthesis_failures": chunk_failures,
+                      "unparsed_replies": shapes, **retry, **usage}
+            if batch is not None:
+                meta["last_discovery"] = {**report, **batch.counts}
+                if failure != "cancelled" and calls:
+                    idea_discovery.record(meta, batch, self.mind.clock(), success=failure is None)
+            else:
+                meta["last_refresh"] = report
+                if failure != "cancelled" and meta.get("generation", 0) == generation:
+                    meta.pop("pending_at", None)
             self.save_meta(meta)
         return published
 
@@ -732,32 +860,52 @@ class Ideas:
                 pass
             self.job = None
         retired = False
+        busy_projects, plans = set(), []
         for row in self.rows():
+            project = row.context["idea"].get("project_key")
+            if project and row.status in {"proposed", "approved", "dispatched", "acknowledged"}:
+                busy_projects.add(project)
+            if (project and row.status == "done" and project_execution.protected(row)
+                    and row.expires_at and row.expires_at > now):
+                plans.append(row)
             if row.status == "proposed":
                 if row.context["idea"].get("copy") != COPY_VERSION:
                     self.store.transition(row.id, "expired", action="idea_copy_retired", at=now)
                     retired = True
-                elif not self.valid(row, now=now):
+                elif (valid := self._validity(row, now=now)) is False:
                     self.store.transition(row.id, "expired", action="idea_expired", at=now)
-                elif schedule:
+                elif valid and schedule:
                     # New work, so only on the tick that forms work (the mind on, the body alive).
                     try:
                         self.start(row, now)
                     except Exception as error:
                         logger.warning("idea %s not started (%s)", row.id, type(error).__name__)
-            elif row.status == "approved" and started(row) and not self.valid(row, now=now):
+            elif row.status == "approved" and started(row) and self._validity(row, now=now) is False:
                 # A started idea the board has not taken yet lapses with its sources, as a passive card does.
                 self.mind.outcomes.record(row.id, status="expired", summary="the idea's sources are no longer current",
                                           by="mind", implicit_verdict=False)
+        if plans and schedule and project_execution.enabled():
+            active_keys = {}
+            for task in self.store.intentions(types=[project_execution.TYPE], recipient=self.owner,
+                                              status=["approved", "dispatched"], limit=500):
+                active = (task.context or {}).get(project_execution.TYPE) or {}
+                if active.get("project") and not project_execution.closed_block(self, task, now):
+                    active_keys.setdefault(active["project"], set()).add(task.dedup_key)
+            try:
+                project_execution.advance(self, plans, now, busy_projects, active_keys)
+            except Exception as error:
+                logger.warning("project follow-through held (%s)", type(error).__name__)
+            busy_projects.update(active_keys)
         if retired:
             self.trigger(now)
         if self.queue is not None:
             await self.reconcile()
         if not schedule or not self.mind.enabled or not self.owner or self.job is not None:
             return
-        # Commitment revisions trigger the same debounced synthesis as Google.
+        from . import idea_discovery
+        incremental = idea_discovery.enabled()
         commitments = self.mind.commitments
-        if commitments is not None:
+        if commitments is not None and not incremental:
             listed = await asyncio.to_thread(commitments.list, person_id=self.owner, status=["pending", "overdue"],
                                              limit=16)
             watermark = digest(listed["commitments"])
@@ -781,6 +929,11 @@ class Ideas:
             pending = instant(meta.get("pending_at"))
         if pending is not None and now - pending >= timedelta(seconds=60):
             self.job = asyncio.create_task(self.refresh(now, meta.get("generation", 0)), name="mind-ideas-refresh")
+        elif incremental and commitments is not None and pending is None and self.mind.router is not None:
+            batch = await idea_discovery.discover(self, now, meta, busy_projects=busy_projects)
+            if batch is not None:
+                self.job = asyncio.create_task(self.refresh(now, meta.get("generation", 0), batch=batch),
+                                               name="mind-ideas-discovery")
 
     async def close(self):
         if self.job is not None:

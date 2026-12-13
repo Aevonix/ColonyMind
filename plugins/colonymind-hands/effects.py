@@ -30,8 +30,10 @@ class EffectJournal:
 
     def _effects(self, hand_id: str) -> dict[str, dict]:
         effects = {}
-        for row in self.spool.records():
-            if row["path"] == f"/v1/hands/{hand_id}/events":
+        path = f"/v1/hands/{hand_id}/events"
+        select = getattr(self.spool, "records_for", None)
+        for row in select(path) if callable(select) else self.spool.records():
+            if row["path"] == path:
                 for effect in row["body"].get("effects", []):
                     effects[effect["key"]] = deepcopy(effect)
         return effects

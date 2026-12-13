@@ -391,8 +391,8 @@ class RecallSelector:
         vector score in the relevance blend with the rerank score. The call
         is inline but capped by COLONYMIND_RECALL_RERANK_TIMEOUT_MS
         (default 1200) and, within a turn, by what the host's wait leaves
-        (``turn_budget``). It is started only on an idle reranker and never
-        queued (``rerank_gate``); an answer after the deadline is used while the
+        (``turn_budget``). An identical, concurrent recall in the same scope
+        may share a call. No requests queue (``rerank_gate``). A late answer is used while the
         turn's other lanes are still being assembled. On timeout, a busy
         reranker or an error, this method keeps the candidate order
         and marks selection unavailable; context selection interleaves canonical
@@ -479,15 +479,23 @@ class RecallSelector:
             memories, max(1, candidate_limit), last=last)
         # Bounded input: an oversized document or query would fail the call and skip the calibrated cutoff.
         docs = [str(m.get("ranking_text", m.get("content", "")))[:RERANK_DOCUMENT_CHARS] for m in submitted]
-        # One call at a time per reranker, never queued (``rerank_gate``): a busy reranker is skipped at once.
-        # An answer after the deadline is used while the turn's other lanes are still being assembled.
         from .rerank_gate import RerankBusy, rerank_once
+
+        def submitted_batch():
+            # Map provider indices to this caller's own candidates even when the scores are shared.
+            recall_exit.reranked()
+            if trace:
+                trace.submitted(submitted, bound=candidate_limit)
+
+        def joined():
+            recall_stats.STATS.joined(turn=budget is not None)
+            submitted_batch()
+
         try:
-            # The trace records what the reranker is sent when the call starts, whatever comes of it.
             results, late = await rerank_once(
                 rerank_fn, str(query)[:RERANK_QUERY_CHARS], docs, timeout_s=deadline,
                 late=budget.late_answer if budget is not None else None,
-                started=lambda: (recall_exit.reranked(), trace.submitted(submitted, bound=candidate_limit) if trace else None))
+                started=submitted_batch, joined=joined)
         except asyncio.CancelledError as exc:
             recall_exit.failed(exc, "rerank")
             raise

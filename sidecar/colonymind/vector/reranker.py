@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -384,6 +385,32 @@ class OpenAIAPIRerankerProvider(RerankerProvider):
         self._prompt_style: str = ""
         from colonymind.vector.http_client import KeepAliveClient
         self._http = KeepAliveClient(timeout=30)
+        # Keep single-flight unless the selected server supports parallel
+        # requests. This applies to gated recall and judging only.
+        try:
+            self.rerank_capacity = max(1, int(os.getenv("COLONYMIND_REMOTE_RERANK_CONCURRENCY", "1")))
+        except ValueError:
+            self.rerank_capacity = 1
+        self.rerank_cost_budget = 0
+        budget = os.getenv("COLONYMIND_REMOTE_RERANK_INPUT_BUDGET_BYTES")
+        if self.rerank_capacity > 1 and budget is not None:
+            try:
+                self.rerank_cost_budget = max(0, int(budget))
+            except ValueError:
+                pass
+            if not self.rerank_cost_budget:
+                # A malformed explicit limit must not enable unbounded overlap.
+                self.rerank_capacity = 1
+
+    def rerank_cost(self, query: str, documents: list[str]) -> int:
+        """Estimate cross-encoder work in UTF-8 bytes, counting the query once per pair."""
+        # Wrapping an empty pair gives the exact template overhead without
+        # duplicating the submitted text. No tokenizer or model is needed.
+        per_pair = len(query.encode("utf-8"))
+        if self._prompt_style == "qwen3":
+            prefix, (suffix,) = format_qwen3_rerank("", [""])
+            per_pair += len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
+        return per_pair * len(documents) + sum(len(doc.encode("utf-8")) for doc in documents)
 
     def configure(self, base_url: str, api_key: str, prompt_style: str = "") -> None:
         self._base_url = base_url.rstrip("/")

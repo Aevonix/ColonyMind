@@ -115,12 +115,12 @@ Readers below affect product behavior; declaration and validation are not reader
 | `hands.obligations.overdue_seconds` | `colonymind.hands.obligations:ObligationOperations.obligation_overdue` |
 | `hands.brief.max_tokens` | `colonymind.hands.controller:Controller._brief` |
 | `hands.health.poll_seconds` | `colonymind.hands.health:EngineHealth.refresh` |
-| `hands.health.max_waiting` | `colonymind.hands.health:EngineHealth.admit` |
-| `hands.health.max_kv_fraction` | `colonymind.hands.health:EngineHealth.admit` |
-| `hands.health.default_family_cap` | `colonymind.hands.admission:reserve` |
-| `hands.health.family_caps` | `colonymind.hands.admission:reserve` |
-| `hands.health.running_limits` | `colonymind.hands.health:EngineHealth.admit` |
-| `hands.health.unreadable_owner_cap` | `colonymind.hands.health:EngineHealth.admit` |
+| `hands.health.max_waiting` | `colonymind.hands.health:EngineHealth.capacity` |
+| `hands.health.max_kv_fraction` | `colonymind.hands.health:EngineHealth.capacity` |
+| `hands.health.default_family_cap` | `colonymind.hands.admission:choose_route` |
+| `hands.health.family_caps` | `colonymind.hands.admission:choose_route` |
+| `hands.health.running_limits` | `colonymind.hands.health:EngineHealth.capacity` |
+| `hands.health.unreadable_owner_cap` | `colonymind.hands.health:EngineHealth.capacity` |
 | `hands.stalls.generation_multiplier` | `plugins/colonymind-hands/budgets.py:_clock` |
 | `hands.stalls.tool_grace_seconds` | `plugins/colonymind-hands/budgets.py:_clock` |
 | `ContactsConfig.sqlite_path` | `colonymind.contacts.store:SQLiteContactStore.connect` |
@@ -234,20 +234,68 @@ continuations stay ops. Any other coding or integrate plan without a working
 directory or resources is refused with `coding_requires_workdir_or_resources`.
 
 Hosts configure `hands.routes` as role-to-provider chains and supply versioned
-`hands.contracts`. The static matrix fixes effort at 2. Unknown providers,
-missing modalities, insufficient context or unqualified required tools drop
-providers from a chain. Verify routes exclude known producer families. Context
-estimation conservatively counts UTF-8 bytes as tokens; hosts can add expected
-growth per kind through `hands.context_growth_tokens` (default zero) before the full brief is assembled.
+`hands.contracts`. The matrix uses the requested effort, including zero. If no effort
+is supplied it uses 2. A missing matrix cell falls back to the default role while
+preserving the requested effort. Unknown providers, missing modalities, insufficient
+context, unsupported effort or unqualified required tools drop providers from a chain.
+Verify routes exclude known producer families. Context estimation counts UTF-8 bytes
+of the assembled brief as tokens and reserves the contracted output plus optional
+`hands.context_growth_tokens` per kind.
 
-`hands.health.metrics_urls` maps families to host-supplied metrics endpoints.
-The reader polls every five seconds, an assumption, and checks running requests,
-waiting requests and KV use across all callers. A missing metric invalidates the
-reading. Counts sum across engine labels and KV uses the maximum, an assumption.
-Hosts must provide measured `running_limits` and `family_caps`. Stale or
-unreadable readings allow only one owner hand per family; other priorities wait.
-This module does not queue the front or voice and does not open sockets without
-configured endpoints. The executor runtime checks headroom and platform delivery.
+`hands.modality_tools.audio` can specify a `tool` name and a list of `kinds`
+that may use it in place of native audio when supplied with a file or transcript.
+Native audio remains the default requirement. For `media`, configuring a trusted
+audio tool and including `media` in `kinds` enables just that tool when the
+reserved provider needs it for an audio task. The executor checks registration
+in the active profile. Global exclusions, Hand definition restrictions and
+workspace checks still apply. Other kinds retain their existing tool policies.
+
+### Engine admission
+
+`hands.health.metrics_urls` maps a family or a provider to a metrics endpoint.
+Use the family key for providers sharing a queue. Override it by provider for
+independent replicas, one key per queue. In this example `worker-a` and
+`worker-b` are provider names whose contracts both declare the family `text`.
+
+```yaml
+hands:
+  health:
+    metrics_urls:
+      worker-a: http://worker-a.example/metrics
+      worker-b: http://worker-b.example/v1/loads?include=core&format=prometheus
+    running_limits: {text: 4, worker-b: 2}
+    family_caps: {text: 5}
+```
+
+The reader accepts vLLM, TensorFold and SGLang Prometheus load gauges. It polls
+every five seconds by default. Running and waiting counts include all callers.
+vLLM and SGLang report pool use, with the busiest shard setting the threshold.
+TensorFold's stream cache ratios describe individual context windows. On that
+backend use measured concurrency limits until an allocator gauge is available.
+Each endpoint uses its provider's running limit or inherits its family's.
+The family cap and daily family budget still span all replicas.
+
+The controller reserves the first eligible family with available capacity.
+Within that family it chooses the least loaded queue relative to its limit.
+Running requests, queued requests and pending leases count before the next
+scrape. Assigned work provides a floor on this load estimate.
+
+For tied queues, route order stands unless every tied endpoint has a recent
+decode rate and the fastest exceeds the first by at least 10%. Rates use
+changes in completed-request counters from the same scrape as the load gauges.
+The reader subtracts the first token of each request and divides the remaining
+tokens by summed request decode seconds. It requires four completions and 128
+decode tokens within five minutes, retaining up to 128 samples per endpoint.
+Missing, ambiguous or reset counters clear the estimate. A poll failure also
+clears the estimate. No extra requests or background tasks collect timing data.
+
+Stale or unreadable queues are an owner-only last resort bounded by
+`unreadable_owner_cap` per family. Each reservation records the exact endpoint,
+provider, version and lease in `decisions.admission`. The matching plugin resolves
+credentials for that provider only. A failed execution needs a new admission
+before switching engines. Upgrade the controller and plugin together to enable
+this behavior. Older controllers without `decisions.routing` retain legacy
+resolver behavior. No sockets open without configured endpoints.
 
 After queue promotion, `GET /{hand}` exposes the lease in
 `decisions.admission` because the frozen hand wire record has no reservation

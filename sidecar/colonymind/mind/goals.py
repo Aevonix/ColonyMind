@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from colonymind.initiatives.models import MIND_ACTIVE_STATUSES, StoredInitiative
 
+from . import goal_continuity, research_plan, research_review
 from .drives import slug
 from .rank import Candidate
 from colonymind.util.temporal import now_utc
@@ -89,9 +90,7 @@ class Goals:
         return bool(self.enabled) and len(self.open()) < int(getattr(self.budgets, "open_goals", 2) or 0)
 
     def steps(self, goal: StoredInitiative) -> List[StoredInitiative]:
-        rows = [row for row in self.store.intentions(kind=["task"], limit=500)
-                if row.parent_goal_id == goal.id]
-        return sorted(rows, key=lambda row: row.created_at)
+        return self.store.goal_steps(goal.id)
 
     def running_step(self, goal: StoredInitiative) -> Optional[StoredInitiative]:
         for row in self.steps(goal):
@@ -118,6 +117,8 @@ class Goals:
         None once a planned step was refused (a repeat of it is the same question, and the steps after it
         build on it)."""
         plan = plan_of(goal)
+        if research_plan.sequential(plan):
+            return research_plan.progress(plan, self.steps(goal))
         done, tries = set(), {}
         for row in self.planned_steps(goal):
             if refused(row):
@@ -128,6 +129,18 @@ class Goals:
                 done.add(index)
         return next((index for index in range(len(plan)) if index not in done and tries.get(index, 0) < PLAN_TRIES),
                     None)
+
+    def step_current(self, goal: StoredInitiative, row: StoredInitiative, now: datetime) -> bool:
+        """Recheck dependencies at dispatch, including a correction after approval."""
+        plan = plan_of(goal)
+        if not research_plan.sequential(plan):
+            return True
+        horizon = goal.due_at or goal.expires_at
+        if row.verdict in research_review.NEGATIVE or (horizon is not None and horizon <= now):
+            return False
+        other = [step for step in self.steps(goal) if step.id != row.id]
+        index = research_plan.progress(plan, other)
+        return index is not None and _plan_index(row) == index
 
     def plan_spent(self, goal: StoredInitiative) -> bool:
         return bool(plan_of(goal)) and self.next_planned(goal) is None
@@ -141,7 +154,10 @@ class Goals:
 
     @staticmethod
     def key_for(candidate: Candidate) -> str:
-        """The goal key of a concern's topic: one goal per topic, whatever became of an earlier one."""
+        """One original goal per topic and at most one review per unresolved predecessor."""
+        marker = (candidate.goal or {}).get(goal_continuity.FIELD)
+        if marker:
+            return goal_continuity.key(marker)
         return f"goal:{slug(candidate.topic or candidate.concern or candidate.title)}"
 
     def taken(self, candidate: Candidate) -> bool:
@@ -163,18 +179,24 @@ class Goals:
                 or self.taken(candidate)):
             return None
         proposal = candidate.goal
+        pilot = (candidate.extra or {}).get("planning_pilot")
         horizon_days = int(proposal.get("horizon_days") or DEFAULT_HORIZON_DAYS)
         tasks = int(proposal.get("tasks") or DEFAULT_TASKS)
         topic = candidate.topic or candidate.concern or candidate.title
         return Candidate(
             type=GOAL_TYPE, drive=candidate.drive, kind="goal", title=f"Goal: {candidate.title}"[:160],
             dedup_key=self.key_for(candidate), salience=candidate.salience, cost=candidate.cost,
+            dedup_base=candidate.dedup_base if candidate.type == "research" else None,
             text=str(proposal.get("description") or candidate.text)[:2000], rationale=candidate.rationale,
             evidence=list(candidate.evidence), concern=candidate.concern, topic=topic,
             success_check=proposal.get("success_check") or {"kind": "steps_done", "count": 2},
             source_type=candidate.source_type, source_id=candidate.source_id, concern_kind="goal",
+            extra={"planning_pilot": pilot} if pilot else None,
             goal={"description": str(proposal.get("description") or candidate.text)[:2000],
-                  "horizon_days": horizon_days, "tasks": tasks, "topic": topic},
+                  "horizon_days": horizon_days, "tasks": tasks, "topic": topic,
+                  **({goal_continuity.FIELD: proposal[goal_continuity.FIELD]}
+                     if goal_continuity.FIELD in proposal else {}),
+                  **({"plan": proposal["plan"]} if research_plan.sequential(proposal.get("plan")) else {})},
             due_at=self.clock() + timedelta(days=horizon_days), cost_tokens=candidate.cost_tokens)
 
     # -- steps ------------------------------------------------------------------------
@@ -184,17 +206,19 @@ class Goals:
         if self.running_step(goal) is not None or self.budget_spent(goal):
             return None
         context = goal_context(goal)
-        done = self.steps_done(goal)
         ordinal = len([row for row in self.steps(goal) if row.status != "dropped"]) + 1
         topic = str(context.get("topic") or goal.description)
         if plan_of(goal):
             return self._planned_step(goal, ordinal, topic)
+        done = self.steps_done(goal)
         return Candidate(
             type=STEP_TYPE, drive=goal.drive or "curiosity", kind="task",
             title=f"Step {ordinal} of goal: {topic}"[:160], dedup_key=f"goal:{goal.id}:step:{ordinal}",
             salience=max(0.8, float(goal.priority or 0.5)), cost=0.2, rationale=f"step {ordinal} of an adopted goal",
             evidence=[f"goal:{goal.id}", *[f"step done: {row.result or row.description}"[:200] for row in done[-3:]]],
             concern=str(context.get("description") or goal.description)[:300], topic=topic, open_ended=True,
+            # Open-ended steps inherit the reporting requirement only. The goal owns the pilot use.
+            extra={"planning_evidence": True} if context.get("planning_pilot") else None,
             concern_kind="goal_step", parent_goal_id=goal.id, source_type="goal", source_id=goal.id)
 
     def _planned_step(self, goal: StoredInitiative, ordinal: int, topic: str) -> Optional[Candidate]:
@@ -204,6 +228,12 @@ class Goals:
             return None
         plan = plan_of(goal)
         item = plan[index]
+        extra = {"plan_step": index, "plan_kind": str(item.get("kind") or "step")}
+        if research_plan.sequential(plan):
+            body = research_plan.brief(goal, plan, index, self.steps(goal))
+            extra.update(research_plan.step_policy(item))
+        else:
+            body = str(item["body"])
         return Candidate(
             type=str(item.get("type") or STEP_TYPE), drive=goal.drive or "curiosity", kind="task",
             title=f"Step {ordinal} of goal: {item.get('title') or topic}"[:160],
@@ -211,25 +241,32 @@ class Goals:
             rationale=f"step {ordinal} of an adopted goal: planned step {index + 1} of {len(plan)}",
             evidence=[f"goal:{goal.id}", *[str(ref) for ref in item.get("evidence") or []][:8]],
             concern=str(goal_context(goal).get("description") or goal.description)[:300], topic=topic,
-            text=str(item["body"]), open_ended=False, success_check=item.get("success_check"),
+            text=body, open_ended=False, success_check=item.get("success_check"),
             concern_kind="goal_step", parent_goal_id=goal.id,
             source_type=str(item.get("source_type") or "goal"), source_id=str(item.get("source_id") or goal.id),
-            extra={"plan_step": index, "plan_kind": str(item.get("kind") or "step")})
+            extra=extra)
 
     # -- closing ----------------------------------------------------------------------
 
     def check(self, goal: StoredInitiative, *, evaluate: Callable[..., Optional[bool]]) -> Optional[bool]:
         """The goal's success check over mind-observable state; None when it cannot run."""
-        steps_done = self.steps_done(goal)
+        plan = plan_of(goal)
+        if research_plan.sequential(plan):
+            steps_done = self.steps(goal)
+            if not research_plan.satisfied(plan, steps_done):
+                return False
+        else:
+            steps_done = self.steps_done(goal)
         latest = steps_done[-1] if steps_done else None
         return evaluate(goal.success_check, summary=str(latest.result or "") if latest else "",
                         result=(latest.result_metadata or {}).get("result") if latest else None,
                         steps_done=len(steps_done))
 
-    def due(self, now: datetime, *, evaluate: Callable[..., Optional[bool]]) -> List[Dict[str, Any]]:
+    def due(self, now: datetime, *, evaluate: Callable[..., Optional[bool]],
+            goals: Optional[Iterable[StoredInitiative]] = None) -> List[Dict[str, Any]]:
         """Goals to close now: ``satisfied`` (check passed), ``expired`` (horizon or budget)."""
         closing: List[Dict[str, Any]] = []
-        for goal in self.open():
+        for goal in (self.open() if goals is None else goals):
             passed = self.check(goal, evaluate=evaluate)
             if passed is True:
                 closing.append({"goal": goal, "outcome": "done", "why": "the success check passed"})
@@ -243,16 +280,27 @@ class Goals:
                 why = {"owner": "the owner declined one of its planned steps",
                        "authority": "authority refused one of its planned steps"}.get(
                     self.plan_refused(goal) or "", "its planned steps are spent")
+                if research_plan.sequential(plan_of(goal)) and not self.plan_refused(goal):
+                    why = "a prerequisite lacks a verified finding"
                 closing.append({"goal": goal, "outcome": "expired", "why": why})
         return closing
 
     def render(self, goal: StoredInitiative) -> Dict[str, Any]:
         context = goal_context(goal)
         steps = self.steps(goal)
+        plan = plan_of(goal)
+        # Recompute from the original rows to account for corrections since settlement.
+        review = research_review.checkpoint(plan, steps) if research_plan.sequential(plan) else None
+        if review and "replication" in review and not goal_continuity.supported(self.store, goal):
+            reason = "corrected goal" if goal.verdict in research_review.NEGATIVE else "invalidated predecessor"
+            review.update(replication="invalidated", stopped=reason)
         return {
+            **({"research_review": review} if review else {}),
+            **({"progress": goal_continuity.progress(goal, steps, self.clock())}
+               if goal_continuity.enabled() or context.get(goal_continuity.FIELD) else {}),
             "id": goal.id, "title": goal.description, "drive": goal.drive, "status": goal.status,
             "topic": context.get("topic"), "description": context.get("description"),
-            "steps_done": len([row for row in steps if row.outcome == "done"]),
+            "steps_done": len(review["accepted"]) if review else sum(row.outcome == "done" for row in steps),
             "steps": len([row for row in steps if row.status != "dropped"]),
             "tasks": int(context.get("tasks") or DEFAULT_TASKS),
             "horizon": (goal.due_at or goal.expires_at).isoformat() if (goal.due_at or goal.expires_at) else None,
@@ -263,7 +311,14 @@ class Goals:
 def goal_lines(goals: Iterable[Dict[str, Any]], *, limit: int = 2) -> List[str]:
     lines = []
     for goal in list(goals)[:limit]:
-        lines.append(f"{goal['title']} ({goal['steps_done']}/{goal['tasks']} steps, until {str(goal['horizon'])[:10]})")
+        progress = goal.get("progress") or {}
+        state = ""
+        if progress:
+            state = f", round {progress['round']}, {progress['stage']}"
+            if progress["due_soon"]:
+                state += ", due soon"
+        lines.append(f"{goal['title']} ({goal['steps_done']}/{goal['tasks']} steps{state}, "
+                     f"until {str(goal['horizon'])[:10]})")
     return lines
 
 

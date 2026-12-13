@@ -62,6 +62,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from colonymind.commitments import project_capture
 from colonymind.util.model_output import final_text
 
 logger = logging.getLogger(__name__)
@@ -611,6 +612,17 @@ def _plain(value: Any) -> str:
 IDENTITY_KEYS = ("kind", "obligor", "counterpart", "recipient")
 
 
+def _distinct_projects(left: dict | None, right: dict | None) -> bool:
+    """Two explicit project IDs separate otherwise identical work.
+
+    Keep the original duplicate check if either ID is absent. In particular,
+    reprocessing a turn without its former scope cannot create another copy.
+    """
+    if not isinstance(left, dict) or not isinstance(right, dict) or not left.get("project_id") or not right.get("project_id"):
+        return False
+    return project_capture.enabled() and _plain(left["project_id"]) != _plain(right["project_id"])
+
+
 def _matter(description: Any, metadata: Any) -> tuple:
     """What an item is, its deadline aside: its kind, obligor, counterpart and recipient, and its description
     (``_plain``)."""
@@ -634,7 +646,8 @@ def _restated(listed: List[Dict[str, Any]], description: Any, due_at: Any,
     matter = _matter(description, metadata)
     if due is None or not matter[-1]:
         return None
-    alike = [row for row in listed if _matter(row.get("description"), row.get("metadata")) == matter]
+    alike = [row for row in listed if _matter(row.get("description"), row.get("metadata")) == matter
+             and not _distinct_projects(row.get("metadata"), metadata)]
     if len(alike) != 1:
         return None
     listed_due = _utc(alike[0].get("due_at"))
@@ -645,8 +658,9 @@ def _expectation(row: Dict[str, Any]) -> Dict[str, Any]:
     """The compare-and-set a write on a listed row carries: its description, deadline, kind, obligor,
     counterpart and recipient as listed. Any of them changed since is a conflict (rerun), never a move."""
     metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    keys = (*IDENTITY_KEYS, "project_id") if project_capture.enabled() else IDENTITY_KEYS
     return {"description": row.get("description"), "due_at": row.get("due_at"),
-            "metadata": {key: metadata.get(key) for key in IDENTITY_KEYS}}
+            "metadata": {key: metadata.get(key) for key in keys}}
 
 
 DUE_TEXT_CHARS = 120
@@ -868,7 +882,7 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
                  owner_id: Optional[str] = None, owner_text: Optional[str] = None,
                  turn_time: Optional[datetime] = None, owner_names: Iterable[str] = (),
                  assistant_names: Iterable[str] = (), speaker_names: Iterable[str] = (),
-                 conversation_text: str = "") -> Dict[str, Any]:
+                 conversation_text: str = "", private_owner_turn: bool = False) -> Dict[str, Any]:
     """Apply what the model proposed: create new items, act on listed ones.
 
     Deadlines are resolved against the turn's own time, so a promise captured
@@ -896,6 +910,8 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
     ``assistant_names`` the assistant's, and ``speaker_names`` the turn's own person's (one person).
     ``conversation_text`` is the recent conversation the extractor saw: with the listed items, what the
     owner's words asking for a message may refer back to (``request_problem``).
+    ``private_owner_turn`` attests a direct, complete and recent owner source. With opt-in project
+    capture, only that source may supply a project association for a matching new item.
     A new item is skipped as a duplicate only when an open item is the same item exactly (``_identity``),
     decided by the store over the person's open rows inside the insert's own transaction (never from
     ``existing``, which may be stale), or when its description is exactly (``_plain``) that of an extraction rejected as invalid or a
@@ -918,6 +934,9 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
     skipped = ignored = conflicts = others = reminders = 0
     owners = [name for name in (owner_id, *owner_names) if name]
     owner_turn = bool(owner_id) and person_id == owner_id
+    capture = project_capture.enabled()
+    direct = capture and owner_turn and private_owner_turn
+    project = project_capture.scope(owner_text, multiple=len(items) > 1) if direct else None
     referents = _referents(conversation_text, listed)
     own_names = [*speaker_names, *(owners if owner_turn else ())]
     # Every new item as it will be recorded (``None``: a relay the reply passes on).
@@ -947,7 +966,7 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
         if action != "create":
             target = (_target_row(listed, item.get("target"), description, item.get("listed_due"))
                       if action in ACTIONS else None)
-            if target is None:
+            if target is None or (direct and project_capture.conflicts(target.get("metadata"), owner_text)):
                 ignored += 1
                 continue
             expect = _expectation(target)
@@ -1001,6 +1020,10 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
             if not item.get("due_at") and owner_text and asks_no_reminders(owner_text):
                 # Held from its first mention: undated because the person wants no word about it.
                 metadata["reschedule"] = {"from": None, "by": "conversation", "note": note, "hold": "first_mention"}
+            if capture:
+                ordinary = not converted and str(stated.get("kind") or "") not in ASSISTANT_KINDS
+                project_capture.bind(metadata, description, project if ordinary else None, person_id,
+                                     source=owner_text if direct and ordinary else None)
         again = None if confirmed or metadata is None else _restated(
             [row for row in listed if row.get("id") not in {*updated, *resolved}], description,
             item.get("due_at"), metadata)
@@ -1034,8 +1057,9 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
             # insert's own transaction (the turn's listing may be stale).
             row = commitment_store.create(
                 person_id=person_id, description=description,
-                dedupe=lambda other: _identity(other.get("description"), other.get("due_at"),
-                                               other.get("metadata")) == this,
+                dedupe=lambda other: (_identity(other.get("description"), other.get("due_at"),
+                                                other.get("metadata")) == this
+                                      and not _distinct_projects(other.get("metadata"), metadata)),
                 allow_overdue=True,
                 due_at=(item.get("due_at") or None), priority=int(item["priority"]),
                 source_type=item["source_type"], source_context=source_context,
@@ -1327,9 +1351,13 @@ class CommitmentExtractor:
             row = conn.execute(
                 "SELECT * FROM turn_sources s WHERE turn_id=? AND scope='person' AND NOT EXISTS "
                 "(SELECT 1 FROM source_projection_erasures e WHERE e.turn_id=s.turn_id)", (turn_id,)).fetchone()
-        if row is None:
-            return None
-        source = dict(row)
+            if row is None:
+                return None
+            source = dict(row)
+            if project_capture.enabled():
+                source["group_session"] = conn.execute(
+                    "SELECT 1 FROM group_chat_sessions WHERE session_id=? LIMIT 1", (row["session_id"],)
+                ).fetchone() is not None
         source["messages"] = json.loads(source["messages_json"])
         return source
 
@@ -1646,10 +1674,13 @@ class CommitmentExtractor:
                 conversation_text=conversation, listed=existing[:OPEN_ITEMS_LISTED])
             if items is None:
                 return {}
+        turn_time = _when(source)
+        private = (project_capture.enabled() and person_id == owner_id
+                   and project_capture.direct(source, user_message, turn_time, self.clock()))
         result = record_items(items, person_id=person_id, commitment_store=commitments, existing=existing,
                               rejections=rejections, turn_id=job["turn_id"], owner_id=owner_id,
                               owner_text=user_message,
-                              turn_time=_utc(str(source.get("occurred_at") or source.get("ingested_at") or "")),
+                              turn_time=turn_time, private_owner_turn=private,
                               owner_names=owner_names, assistant_names=[get_persona_name("")],
                               speaker_names=[person_id, *speaker_names], conversation_text=conversation)
         if result.get("conflicts") and job.get("error") != "stale_snapshot":

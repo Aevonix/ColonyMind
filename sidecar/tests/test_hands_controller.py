@@ -436,3 +436,13 @@ async def test_a_continuation_of_an_adjusted_task_keeps_ops(c):
     hand = await c.get_hand(p["hand_id"])
     assert p["kind"] == hand["kind"] == "ops" and hand["continues"] == first["hand_id"]
     assert hand["decisions"]["kind_adjusted"]["from"] == "coding"
+
+
+async def test_scoped_digest_omits_other_sessions_including_counts(c):
+    hand = await plan(c)
+    other = await c.digest(wire.DigestRequest(session="other", session_only=True))
+    assert other["scope_session"] == "other" and not other["text"] and not other["items"]
+    for session, scoped in [("parent", True), ("other", False)]:
+        digest = await c.digest(wire.DigestRequest(session=session, session_only=scoped))
+        assert [row["hand_id"] for row in digest["items"]] == [hand["hand_id"]]
+        assert digest.get("scope_session") == (session if scoped else None)

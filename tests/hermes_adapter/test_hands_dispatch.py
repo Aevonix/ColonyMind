@@ -2,7 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 import importlib
 import json
+import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 from hands_fake_hermes import FakeController, FakeHermes, Parent, load_hands
@@ -268,7 +270,8 @@ class QueueingController(FakeController):
         self.rows[hand_id].update(state='reserved', decisions={'admission': {'lease_token': token}})
 
 
-def test_a_queued_hand_starts_when_the_sweeper_reserves_it(tmp_path):
+@pytest.mark.parametrize("reload", [False, True])
+def test_a_queued_hand_starts_when_the_sweeper_reserves_it(tmp_path, monkeypatch, reload):
     package = load_hands()
     dispatch = importlib.import_module(package.__name__ + '.dispatch')
     native, client = FakeHermes(), QueueingController()
@@ -288,6 +291,10 @@ def test_a_queued_hand_starts_when_the_sweeper_reserves_it(tmp_path):
         assert result['hands'][0]['status'] == 'queued' and not native.calls
         runtime.maintain()
         assert not native.calls  # still queued in the controller: nothing starts
+        if reload:
+            runtime.parents.clear()
+            runner = SimpleNamespace(_running_agents={"route": Parent()})
+            monkeypatch.setitem(sys.modules, "gateway.run", SimpleNamespace(_gateway_runner_ref=lambda: runner))
         client.promote(hand_id)
         runtime.maintain()
         assert len(native.calls) == 1 and native.calls[0]['background'] is True and not native.inline
@@ -297,6 +304,25 @@ def test_a_queued_hand_starts_when_the_sweeper_reserves_it(tmp_path):
         assert len(native.calls) == 1  # promotion starts it once
     finally:
         runtime.close()
+
+
+def test_parent_recovery_requires_one_authorized_top_level_agent(setup, monkeypatch):
+    runtime, _, _ = setup
+    child = Parent()
+    child._delegate_depth = 1
+    runner = SimpleNamespace(_running_agents={"other": Parent("owner-other"), "child": child,
+                                              "unauthorized": Parent("guest")})
+    monkeypatch.setitem(sys.modules, "gateway.run", SimpleNamespace(_gateway_runner_ref=lambda: runner))
+    assert runtime._find_parent("owner-session") is None
+    assert runtime._find_parent("guest") is None
+    runner._running_agents.update(first=Parent(), second=Parent())
+    assert runtime._find_parent("owner-session") is None
+    del runner._running_agents["second"]
+    assert runtime._find_parent("owner-session") is runner._running_agents["first"]
+    # An explicit live hook wins over the process fallback.
+    bound = Parent()
+    runtime.gateway = lambda: SimpleNamespace(_running_agents={"new": bound})
+    assert runtime._find_parent("owner-session") is bound
 
 
 def test_a_promoted_hand_without_its_parent_is_released_not_run(tmp_path):

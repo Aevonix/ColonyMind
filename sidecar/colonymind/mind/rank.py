@@ -98,11 +98,13 @@ class Candidate:
     reflector: Optional[Dict[str, Any]] = None  # a mastery investigation asked for lesson operations
     extra: Optional[Dict[str, Any]] = None      # context keys the intention row keeps (outreach: topic_slug, why, ev)
 
+    lessons_checked: bool = False  # an empty retrieval counts as checked for this formation
+
     def as_detail(self) -> Dict[str, Any]:
         """The candidate as a concern's stored detail (JSON); ``from_detail`` restores it."""
         detail = {}
         for key, value in vars(self).items():
-            if value is None or value == "" or value == [] or value == {} or value is False:
+            if key == "lessons_checked" or value is None or value == "" or value == [] or value == {} or value is False:
                 continue
             detail[key] = value.isoformat() if hasattr(value, "isoformat") else value
         return detail

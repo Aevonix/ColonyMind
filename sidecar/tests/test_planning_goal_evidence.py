@@ -1,0 +1,56 @@
+"""A first-pass research goal owns one pilot use even when its steps need fresh planning."""
+import pytest
+
+from colonymind.mind import deliberate, strategy
+from test_mind_drives_loop import fx, goal, idle  # noqa: F401
+from test_mind_loop import pinned_clock  # noqa: F401
+from test_planning_methods import KEYS, authorize, finish, pilot  # noqa: F401
+
+
+@pytest.mark.parametrize("mode", ["checked", "missing", "ordinary"])
+async def test_open_goal_reports_evidence_without_reusing_the_method(pilot, mode):
+    trial = mode != "ordinary"
+    if trial:
+        authorize(pilot)
+    topic = "municipal bridge records"
+    pilot.router.proposals[topic] = goal(topic, check={"kind": "steps_done", "count": 2})
+    pilot.mind.add_interest(topic)
+    await idle(pilot)
+    assert (strategy.render(KEYS) in pilot.router.system[0]) == trial
+    parent = pilot.mind.goals.open()[0]
+    if trial:
+        assert parent.context["planning_pilot"] == pilot.mind.trials.methods.review()["pilot"]
+    else:
+        assert "planning_pilot" not in parent.context
+
+    for i, summary in enumerate(("finding: approved in May\nevidence: council minutes 28",
+                                 "finding: opened in July\nevidence: works register 17")):
+        pilot.shift(minutes=2)
+        pilot.restart()
+        await idle(pilot)
+        task, = pilot.mind.dispatch()
+        methods = pilot.mind.trials.methods
+        assert task["parent_goal_id"] == parent.id
+        assert pilot.router.system[-1] == deliberate.SYSTEM
+        assert "planning_pilot" not in pilot.store.get(task["id"]).context
+        assert strategy.render(KEYS) not in task["body"]
+        assert ("separate finding: and evidence:" in task["body"]) == trial
+        if trial:
+            assert methods.review()["rows"] == [parent.id]
+            assert methods.review()["checked"] == 0 and not methods.reserve()
+        pilot.mind.bound(task["id"], "kanban:" + task["id"])
+        if i == 1 and mode == "missing":
+            summary = "finding: opened in July according to works register 17"
+        assert finish(pilot, task, summary).verified == "check"
+
+    await idle(pilot)
+    assert pilot.store.get(parent.id).status == "done"
+    if mode == "checked":
+        assert methods.review()["checked"] == 1
+        assert methods.review()["phase"] == "canary"
+        pilot.mind.outcomes.rate(task["id"], "wrong")
+        assert methods.review()["reason"] == "corrected_step"
+    elif mode == "missing":
+        assert methods.review()["reason"] == "missing_evidence"
+    else:
+        assert not methods.review()

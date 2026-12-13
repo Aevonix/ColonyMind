@@ -53,10 +53,11 @@ class RecallStats:
     def reset(self) -> None:
         with self._lock:
             self._since = now_utc().isoformat()
-            self._lanes = {lane: {"reranked": 0, "scored": 0, "scored_late": 0, "missed": 0,
+            self._lanes = {lane: {"reranked": 0, "joined": 0, "scored": 0, "scored_late": 0, "missed": 0,
                                   "missed_by_reason": Counter(), "fallback_rows": 0}
                            for lane in ("turns", "searches")}
-            self._judge = {"selected": 0, "within_budget": 0, "over_allowance": 0, "fallback_by_reason": Counter()}
+            self._judge = {"selected": 0, "within_budget": 0, "over_allowance": 0,
+                           "no_item_fits": 0, "fallback_by_reason": Counter()}
 
     def reranked(self, *, turn: bool, missed: str | None = None, late: bool = False) -> None:
         """One recall rerank the configuration asked for: scored (``late`` when used after its deadline) or missed
@@ -71,6 +72,11 @@ class RecallStats:
                 lane["scored"] += 1
                 lane["scored_late"] += bool(late)
 
+    def joined(self, *, turn: bool) -> None:
+        """One request joined an in-flight rerank. Its own deadline can still expire."""
+        with self._lock:
+            self._lanes["turns" if turn else "searches"]["joined"] += 1
+
     def fallback(self, *, turn: bool, rows: int) -> None:
         """The records a missed rerank injected."""
         with self._lock:
@@ -80,7 +86,10 @@ class RecallStats:
         """One per-turn selection's outcome (``compass.select_context``'s report)."""
         with self._lock:
             status = str(report.get("status") or "")
-            if status == "fallback":
+            if status == "selected" and report.get("reason") == "no_item_fits":
+                # A deterministic selection, with no model call.
+                self._judge["no_item_fits"] += 1
+            elif status == "fallback":
                 self._judge["fallback_by_reason"][str(report.get("reason") or "unknown")] += 1
             elif status in self._judge:
                 self._judge[status] += 1

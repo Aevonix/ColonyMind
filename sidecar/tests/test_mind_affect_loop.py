@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -143,7 +144,8 @@ async def test_without_a_failing_topic_no_arm_offers_or_honours_an_ask(tmp_path,
     fx.mind.router = fx.mind.deliberation.router = router = AskRouter()
     fx.mind.add_interest(TOPIC)
     summary = await fx.mind.tick(force=True)
-    assert router.system == SYSTEM and router.schema == RESPONSE_SCHEMA and "ask" not in router.prompt
+    assert router.system == SYSTEM and router.schema == RESPONSE_SCHEMA
+    assert not re.search(r"\bask\b", router.prompt, re.I)  # goal.tasks is a budget, not an owner ask
     research, = [item for item in summary["formed"] if item["type"] == "research"]
     row = fx.store.get(research["id"])
     assert (research["decision"], row.status) == ("act", "approved") and "Which source" not in row.decision_reason

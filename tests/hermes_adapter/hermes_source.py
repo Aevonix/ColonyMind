@@ -51,6 +51,14 @@ def assert_supported_source(root=None):
     return {"S22": "S", "S23": "S"}.get(label, label)
 
 
+def assert_hands_source(root=None):
+    """Additional identity reviewed for native delegation and request middleware only."""
+    if source_identity(root) == ("2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
+                                 "92b4218df357eb66aac9c2b5184ef212bf77b39c"):
+        return "1.0"
+    return assert_supported_source(root)
+
+
 def assert_source_module(module):
     """An installed wheel and a checkout must expose the same reviewed source bytes."""
     # syspath_prepend makes setuptools' generated checkout egg-info shadow the

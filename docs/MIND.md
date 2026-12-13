@@ -272,9 +272,11 @@ The design is in
    most 24 open concerns; each concern has a thought budget; after an outcome
    that did not resolve it, salience is scaled by 0.9 (progress) or 0.6
    (none). An open goal's concern never decays below the broadcast set. The
-   top 3 open concerns are the **broadcast set**: the only deliberation
-   candidates, rendered in the owner's Mind section and added to the recall
-   query.
+   top 3 open concerns form the **broadcast set** shown in the owner's Mind
+   section and added to recall. For action, `P/mind/agenda.py` checks duplicate
+   keys in one read and ranks up to 24 candidates before reserving three slots.
+   A concern waiting on capture or model capacity leaves room for ready work.
+   At most one discretionary outreach can occupy a slot.
 5. **Reconsideration.** An active intention is reconsidered only when its
    concern is raised again with new evidence (its context is refreshed) or
    its `invalidates_if` condition holds (it is cancelled). A dispatched
@@ -318,15 +320,31 @@ The design is in
    research topic whose research task already finished (`done`) in an earlier
    week, raised again by its interest, when a goal may be adopted
    (`Goals.recurring`). The prompt does not change for it.
-   Without a router the
-   template applies; with the tick's call spent, the concern waits.
+   Without a router, the template applies. When the call is spent, the concern waits.
+   Setting `COLONYMIND_RESEARCH_ROLE=planning` selects the configured planner for
+   a new curiosity research proposal. Retries, recurring topics, goal steps and
+   failing topics keep their normal routing. Leaving it unset preserves task routing.
 8. **Goals.** Curiosity and mastery may adopt an agent-owned goal
    (`P/mind/goals.py`): one `kind='goal'` intention row with a description, a
    `success_check` the mind evaluates over its own state (`steps_done`,
    `result_field`, `commitment_resolved`), a task budget and a horizon. At
    most `budgets.open_goals` are open; a third proposal becomes one task, and so
-   does a recurring topic's work then. One goal per topic, whatever became of an
-   earlier one: a topic that had a goal stays a task.
+   does a recurring topic's work then. By default a topic with an earlier goal stays a task.
+   A goal deferred at the hourly task limit already occupies one goal slot.
+   On retry, the scheduler matches the unchanged stored proposal and counts
+   that slot once, even after a restart. Each retry still checks the current
+   permissions and budgets. A lower limit can keep the goal waiting.
+   [Goal continuity](GOAL-CONTINUITY.md) can revisit a cited gap or inconclusive
+   independent check in a separately authorized review.
+   A bounded curiosity outline with unique short steps and a matching
+   `steps_done` count is persisted as a sequence. Each step gets its own
+   authority decision. A verified, nonempty `finding` is required to advance.
+   The next brief quotes up to six findings with source references and open gaps.
+   Set `COLONYMIND_RESEARCH_REQUIRE_EVIDENCE=1` to require support for each step
+   of new sequences. Only a completed sequence's final, sourced report enters
+   the normal outreach decision. See [research review](RESEARCH-REVIEW.md). A failed
+   check stops the sequence. A late correction blocks unstarted dependent
+   work at dispatch. Other proposals keep per-step deliberation.
    Each tick raises the next step as a task with kanban `goal_mode`; the goal
    closes when its check passes (satisfied), its budget is spent or its
    horizon passes (expired). The owner sees open goals in `colonymind mind
@@ -338,7 +356,7 @@ The design is in
    every level unless a standing grant covers it, and each tool call a
    worker makes is classified again when it runs. A strategy-switch question (Feelings) turns an `act` into an
    `ask` and never turns anything into an `act`. A grounded idea
-   ([Grounded Ideas](grounded-ideas.md)) is decided by the same table: its
+   ([Grounded Ideas](grounded-ideas.md), [incremental discovery](idea-discovery.md)) is decided by the same table: its
    recipient is the owner, so at a level that lets owner work act it starts
    as a task by itself, and at any other level or verdict it stays a passive
    card that only the owner's Build starts. The intention is one row of
@@ -863,6 +881,13 @@ kind reads state the worker cannot write (`commitment_resolved`,
 `reply_recorded`): a `result_field` check passes on the worker's own summary,
 so it verifies no lesson (the other faculties read `verified` as before).
 
+A blocked project assignment keeps its receipt. It stops occupying the project
+when the bound assignment and sealed plan have expired and all original sources
+are owner commitments that were explicitly fulfilled or cancelled. A pending
+source, unreadable record or unreported assignment keeps the project occupied.
+A new plan still needs current sources and its own approval. A late result from
+the expired assignment cannot satisfy the new plan.
+
 The check decides whether work reported done is done. A report of done whose
 check passed settles `done`, and the report the check read is kept as the
 row's `result`: the evidence. A report of done whose check did not pass
@@ -901,7 +926,10 @@ erases it together with its evidence.
   The model returns `add`, `supersede` or `retire` operations and its
   verdicts: the owner messages that judge the agent's earlier work, right or
   wrong, each with a quote. Everything is validated before anything is
-  written. A verdict counts only for an owner message that follows an agent
+  written. Repeated valid judgments of one message count once. If they
+  disagree, that message supplies no credit or correction in this batch
+  (`lesson_verdicts_conflicted`). Other messages remain eligible.
+  A verdict counts only for an owner message that follows an agent
   reply in its session, and only a verdict is the `owner` verifier: an
   operation may cite an owner message only when the answer reports it as a
   verdict, and quotes the owner's exact words (at least 12 characters), so a
@@ -914,7 +942,12 @@ erases it together with its evidence.
   that the work was wrong or a verified result that failed; a result nobody
   verified can never be cited; a contact's session is never read. At most six
   operations a night are applied. One current lesson per class and kind: an
-  add that meets one supersedes it.
+  add that meets one supersedes it. Use a consistent, specific topic for a
+  series of owner corrections. Equivalent Unicode forms share a key. For
+  absent or placeholder topics, a digest of the situation and advice keeps
+  unrelated lessons separate. Repeat additions with the same fields converge.
+  Use an explicit target to revise an unnamed lesson. Existing records retain
+  their keys. This change cannot recover earlier overwritten advice.
 - **Use.** A task body and its deliberation carry at most two lessons, those of
   the task's own failure class first (active, then candidate), then active
   lessons related to the work by meaning, most related first (below); the
@@ -922,11 +955,20 @@ erases it together with its evidence.
   `meaning`) in its context's `lesson_match`. Each line names where its lesson came
   from (the owner's verdicts, verified results, or an instruction the operator
   relayed), as do the night's packet and a skill made of a lesson. An owner's own turn gets at most one
-  active lesson, the one most related to its words by meaning (a tie: the newer
-  admission), in a `colonymind-lessons` context section ("What you learned",
-  at most 420 characters), which says where it came from and that the owner's
+  active lesson related to its words. When learning is on, close semantic
+  matches can move by up to 0.02 in the ordering after two net verified wins
+  among the latest 64 lesson-bearing intentions within 90 days. A correction
+  replaces a previous win on the next read. The similarity floor still applies.
+  The selected lesson appears in a `colonymind-lessons` context section ("What you learned",
+  at most 840 characters), which says where it came from and that the owner's
   word in the conversation comes first, and logs one `lesson_use` note for that
-  owner message (named by a key of its words, not the words; `match: meaning`).
+  owner message (keyed by a digest of its words, `match: meaning`). The
+  complete passage must survive assembly in its own section for this credit.
+  The larger allowance is for later conditions in a selected rule. The host still
+  fits all sections to the same turn budget. A tight fit may shorten lower-ranked
+  context or the lesson itself. A task line still has 300 characters and each
+  standing instruction has 420. Each is checked separately. Internal work may receive
+  private instructions without generating an owner feedback event.
   A guest, a kanban worker's run (its body carries its own lessons), a
   recipient packet, the mind switched off or the faculty off gets none.
 - **Selection by meaning** (`P/mind/lesson_match.py`). A lesson's document is
@@ -979,7 +1021,11 @@ erases it together with its evidence.
   reason; a turn use when the owner's next message in that session is a verdict
   on the reply the lesson helped write (a verdict inside the message the lesson
   answered judges earlier work, and one on another answer judges that answer,
-  so neither scores it). Over 90 days, a lesson under a 0.4 win rate after five
+  so neither scores it).
+  Where the host provides a turn ID, the session, message text key and
+  turn must agree. Reassembling the same turn counts once. Repeating the
+  question on a later turn can earn a separate verdict. Only older uses or
+  hosts without a turn ID rely on the closest matching message. Over 90 days, a lesson under a 0.4 win rate after five
   verified uses is retired, and a `candidate` becomes active after a verified
   win in its class; each change is an audit note.
 - **Corrections.** An operation that carries the value the owner corrected is
@@ -1089,6 +1135,10 @@ With `faculties.learning` on, the stores grow with what the agent learns, not wi
 - **Reinforcement is useful recall**: the claims an owner turn was served are logged, and the night scores
   each by the owner's next message: used in the reply and judged right (a checked verdict) reinforces it
   and revives it from cold; restating it never does.
+  A captured turn may reinforce a particular claim only once. Scoring
+  binds timestamp-only recall entries to the matched message in the same
+  transaction. A missing explicit turn ID in the captured history leaves
+  that entry pending. Previously scored entries keep their old results.
 
 With the flag off nothing new is folded, held or cooled, and the readers keep
 reading what was written while it was on. Recovery uses release rollback.

@@ -409,9 +409,10 @@ separate from execution status, including an unresolved execution failure.
 Verdict coverage is explicitly limited to the lesson packet: six sessions and
 eight retained source turns per session. The summary and nightly audit report the
 limits, sessions reviewed/omitted, sessions with omitted turns, vetted/queued/
-unlinked verdict counts and the review time. The existing newest-first lesson
-cursor can omit older overflow sessions; these counts do not assert complete
-owner-verdict coverage. Before a successful review, `reviewed_at` is null.
+unlinked verdict counts and the review time. The [nightly cursor](CONSOLIDATION.md)
+can defer up to 42 unexamined session revisions for later review. Coverage
+counts describe a single packet. They cannot prove complete owner-verdict
+coverage. Before a successful review, `reviewed_at` is null.
 
 `GET /v1/host/work/summary` supplies the digest with `counts` (execution status),
 `overlays` (`confirmed`, `corrected`, `none`), `untitled`, `titles.unproven` and

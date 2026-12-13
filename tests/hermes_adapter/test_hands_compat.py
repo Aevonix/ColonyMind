@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 import pytest
-from hermes_source import assert_supported_source
+from hermes_source import assert_hands_source
 
 
 @pytest.fixture
@@ -21,34 +21,45 @@ def source():
     if not path:
         pytest.skip('integrator: set HERMES_SOURCE_ROOT to the pinned Hermes checkout')
     root = Path(path)
-    assert_supported_source(root)
+    assert_hands_source(root)
     return root
 
 
+def native_file(source, name):
+    if (source / "agent/subagents/spawn.py").is_file():
+        return source / "agent/subagents" / f"{name}.py"
+    legacy = {"spawn": "delegate_tool", "batch": "delegate_tool_dispatch", "background": "async_delegation"}
+    return source / "tools" / (legacy.get(name, f"delegate_tool_{name}") + ".py")
+
+
 def test_native_signature_anchor_and_fallbacks(source):
-    tree=ast.parse((source/'tools/delegate_tool.py').read_text())
+    delegate = native_file(source, 'spawn').read_text()
+    tree = ast.parse(delegate)
     fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='delegate_task')
     assert {'credentials_cfg','background','parent_agent'} <= {a.arg for a in fn.args.args}
-    progress=(source/'tools/delegate_tool_progress.py').read_text()
+    progress = native_file(source, 'progress').read_text()
     assert progress.count('You are a focused subagent working on a specific delegated task.') == 1
-    dispatch=(source/'tools/delegate_tool_dispatch.py').read_text()
+    dispatch = native_file(source, 'batch').read_text()
     assert '_run_sync_with_note(batch, "no_async")' in dispatch
     assert '_run_sync_with_note(batch, "at_capacity")' in dispatch
     assert 'slot_key=slot_key' in dispatch
-    delegate=(source/'tools/delegate_tool.py').read_text()
-    assert '_MODEL_HIDDEN_TASK_FIELDS = {"acp_command", "acp_args"}' in delegate
+    handler = source / 'tools/delegate_task_tool.py'
+    model_tool = handler.read_text() if handler.exists() else delegate
+    assert '_MODEL_HIDDEN_TASK_FIELDS = {"acp_command", "acp_args"}' in model_tool
 
 
 def test_only_known_production_callers_import_dispatch_at_call_time(source):
     found=set()
+    provider = native_file(source, 'background')
+    module = '.'.join(provider.relative_to(source).with_suffix('').parts)
     for directory in ('tools','agent','gateway','hermes_cli','cron'):
         for path in (source/directory).rglob('*.py'):
-            if path.name=='async_delegation.py':
+            if path == provider:
                 continue
             tree=ast.parse(path.read_text())
             parents={child:parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
             for node in ast.walk(tree):
-                if isinstance(node,ast.ImportFrom) and node.module=='tools.async_delegation':
+                if isinstance(node,ast.ImportFrom) and node.module == module:
                     if not any(n.name.startswith('dispatch_async_delegation') for n in node.names):
                         continue
                     found.add(str(path.relative_to(source)))
@@ -58,18 +69,18 @@ def test_only_known_production_callers_import_dispatch_at_call_time(source):
                     assert enclosing is not None, 'import-time binding bypasses the shared module wrapper'
                 if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute):
                     assert not node.func.attr.startswith('dispatch_async_delegation'), 'new qualified caller needs review'
-    assert found=={'tools/delegate_tool_dispatch.py','tools/cronjob_tools.py'}
+    assert found == {str(native_file(source, 'batch').relative_to(source)), 'tools/cronjob_tools.py'}
 
 
 def test_stop_hook_omits_agent_and_iteration_budget_is_native(source):
-    results=(source/'tools/delegate_tool_results.py').read_text()
+    results = native_file(source, 'results').read_text()
     tree=ast.parse(results)
     stop=next(n for n in ast.walk(tree) if isinstance(n,ast.Call) and n.args
               and isinstance(n.args[0],ast.Constant) and n.args[0].value=='subagent_stop')
     keys={kw.arg for kw in stop.keywords}
     assert 'child_session_id' in keys
     assert not {'child_subagent_id','agent','parent_agent'} & keys
-    delegate=(source/'tools/delegate_tool.py').read_text()
+    delegate = native_file(source, 'spawn').read_text()
     assert 'max_iterations=default_max_iter' in delegate or 'max_iterations = default_max_iter' in delegate
 
 

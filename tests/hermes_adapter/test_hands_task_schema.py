@@ -81,16 +81,36 @@ def test_pinned_hermes_tool_definitions_show_the_fields(tmp_path):
     code = '''
 import importlib, json, sys
 sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
-from hands_fake_hermes import FakeController, load_hands
-import tools.delegate_tool
+from hands_fake_hermes import FakeController, Parent, load_hands
+from run_agent import AIAgent
 from tools.registry import registry
 package = load_hands()
 dispatch = importlib.import_module(package.__name__ + '.dispatch')
 native = dispatch.NativeHermes()
 runtime = dispatch.Runtime(config={}, client=FakeController(), spool_dir=sys.argv[3], native=native, owner_check=lambda s: True)
+original = native.delegate_module.delegate_task
 runtime.install()
-items = registry.get_definitions({'delegate_task'}, quiet=True)[0]['function']['parameters']['properties']['tasks']['items']
-runtime.close()
+try:
+    items = registry.get_definitions({'delegate_task'}, quiet=True)[0]['function']['parameters']['properties']['tasks']['items']
+    # Exercise native delegation and the model tool's independently bound handler.
+    # Substitute admission only. No worker, provider or transport is needed.
+    tool = registry.get_entry('delegate_task')
+    def capture(tasks, *, parent, native_options):
+        return {'tasks': tasks, 'parent': parent.session_id}
+    runtime.dispatch_tasks = capture
+    parent = Parent()
+    tasks = [{'goal': 'inspect the fixture', 'kind': 'research'}]
+    expected = {'tasks': tasks, 'parent': parent.session_id}
+    assert json.loads(native.delegate_module.delegate_task(tasks=tasks, parent_agent=parent)) == expected
+    assert json.loads(AIAgent._dispatch_delegate_task(parent, {'tasks': tasks})) == expected
+    assert json.loads(tool.handler({'tasks': tasks}, parent_agent=parent)) == expected
+    assert json.loads(native.delegate_module.delegate_task(action='list', parent_agent=parent))['action'] == 'list'
+    assert native.active_count() == 0
+    assert native.max_children() > 0
+    assert 'wake_sid' in native.context(parent)
+finally:
+    runtime.close()
+assert all(mod.delegate_task is original for mod in dispatch.native_compat.delegate_bindings(native.delegate_module))
 after = registry.get_definitions({'delegate_task'}, quiet=True)[0]['function']['parameters']['properties']['tasks']['items']
 print(json.dumps([sorted(items['properties']), items['properties']['kind']['enum'], sorted(after['properties'])]))
 '''
@@ -106,3 +126,12 @@ print(json.dumps([sorted(items['properties']), items['properties']['kind']['enum
     assert {'kind', 'effort', 'risk', 'needs', 'accept', 'touches'} <= set(shown)
     assert 'ops' in kinds and 'coding' in kinds
     assert 'kind' not in after
+
+
+def test_delegation_loader_surfaces_dependency_errors(monkeypatch):
+    compat = importlib.import_module(load_hands().__name__ + '.native_compat')
+    def broken(name):
+        raise ModuleNotFoundError("dependency missing", name="plugin_dependency")
+    monkeypatch.setattr(compat, "import_module", broken)
+    with pytest.raises(ModuleNotFoundError, match="dependency missing"):
+        compat.module("spawn")

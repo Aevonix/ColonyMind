@@ -15,6 +15,14 @@ class AdoptionRefused(RuntimeError):
         super().__init__("controller refused adoption of an outage hand")
 
 
+def _plan_responses(spool):
+    path = "/v1/hands/plan"
+    select = getattr(spool, "responses_for", None)
+    if callable(select):
+        return select(path)
+    return [(row["key"], spool.response(row["key"])) for row in spool.records() if row["path"] == path]
+
+
 def remap_request(spool, path: str, body: dict, key: str) -> tuple[str, dict, str]:
     """Adopt local outage attempts using the durable controller plan response.
 
@@ -22,14 +30,11 @@ def remap_request(spool, path: str, body: dict, key: str) -> tuple[str, dict, st
     keys and local records remain unchanged across recovery and later replays.
     """
     aliases, denied = {}, set()
-    for row in spool.records():
-        if row["path"] != "/v1/hands/plan":
-            continue
-        response = spool.response(row["key"])
+    for plan_key, response in _plan_responses(spool):
         if not isinstance(response, dict) or not response.get("plans"):
             continue
         plan = response["plans"][0]
-        suffix = hashlib.sha256(row["key"].encode()).hexdigest()[:12]
+        suffix = hashlib.sha256(plan_key.encode()).hexdigest()[:12]
         local_hand = "h-" + suffix
         if plan.get("admit") != "start" or not plan.get("lease_token"):
             denied.add(local_hand)

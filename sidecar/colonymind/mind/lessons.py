@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from colonymind.util.temporal import now_utc, parse_utc as _utc
 
-from . import lesson_match
+from . import lesson_match, lesson_outcomes, lesson_queue
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ LIFECYCLE = ("activated", "superseded", "retired")
 EVENTS = ("admitted", *LIFECYCLE, "witnessed", "cooled", "revived")
 COLD_DAYS = 60
 TURN_LESSONS, TASK_LESSONS, LINE_CHARS, SECTION_CHARS = 1, 2, 300, 420
+# A single recalled rule needs space for applicability, exceptions and provenance.
+TURN_SECTION_CHARS = 840
 STANDING_LESSONS = 2
 # The heading of a task body's lessons: each line names its source (``Lesson.source``), since not every lesson is a
 # verified result (an instruction the operator relayed is the operator's word).
@@ -179,6 +181,33 @@ def _folded(text: Any) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+def topic_key(topic: Any) -> Optional[str]:
+    """The key for an explicit lesson topic, also used by the behaviour learner."""
+    from .drives import slug
+    if not isinstance(topic, str):
+        return None
+    text = unicodedata.normalize("NFC", _folded(topic))
+    # The shared slug drops non-ASCII letters. Distinguish e.g. two subjects
+    # written in different scripts even when they share the same Latin prefix.
+    if any(not char.isascii() and char.isalnum() for char in text):
+        return "named:" + hashlib.sha256(text.encode()).hexdigest()[:20]
+    key = slug(text)
+    if key in {"topic", "general", "misc", "other", "unknown", "unspecified", "none", "null", "n-a"}:
+        return None
+    return key
+
+
+def _lesson_topic(topic: Any, fields: Mapping[str, str]) -> str:
+    """Unnamed additions can repeat safely. Replacing one requires an explicit target."""
+    key = topic_key(topic)
+    if key:
+        return key
+    # A title like "Correction" can be shared by unrelated lessons. Bind the
+    # fallback to the situation and advice, keeping both out of the signature.
+    pair = json.dumps([fields["when_to_use"], fields["content"]], ensure_ascii=False)
+    return "item:" + hashlib.sha256(pair.encode()).hexdigest()[:20]
+
+
 def quoted(quote: Any, message: Any) -> bool:
     """An exact quotation (typography, case and whitespace aside) of at least ``MIN_QUOTE`` characters."""
     punctuation = str.maketrans("‘’“”", "''\"\"")
@@ -216,7 +245,7 @@ def lesson_id(signature: str, kind: str, content: str, when: str | None = None) 
 def lesson_ids_of(row: Any) -> List[str]:
     """The lessons an intention row carried."""
     value = _json(getattr(row, "lesson_ids", None), [])
-    return [str(item) for item in value if str(item)] if isinstance(value, list) else []
+    return list(dict.fromkeys(str(item) for item in value if str(item))) if isinstance(value, list) else []
 
 
 def terms(text: Any) -> set:
@@ -293,6 +322,8 @@ class Lesson:
         if self.relayed:
             said = str(self.relayed.get("said_at") or "")[:10]
             return f"the owner's instruction, relayed by the operator ({said})"
+        if self.status == "candidate" and self.verified == "none":
+            return "unverified candidate, test before relying on it"
         return "from the owner's verdicts" if self.verified == "owner" else "from verified results"
 
     def line(self) -> str:
@@ -309,9 +340,9 @@ class Lesson:
                         "look there before answering.")
         tail.append("Apply it only when the request matches; the owner's word in this conversation comes first.")
         closing_text = " " + " ".join(tail)
-        room = SECTION_CHARS - len(head) - len(closing_text)
+        room = TURN_SECTION_CHARS - len(head) - len(closing_text)
         content = self.content if len(self.content) <= room else self.content[: max(0, room - 1)].rstrip() + "…"
-        return (head + content + closing_text)[:SECTION_CHARS]
+        return (head + content + closing_text)[:TURN_SECTION_CHARS]
 
     def standing_section(self, level: int, example_text: str = "") -> str:
         """A standing instruction, with provenance and an optional live contrast."""
@@ -364,9 +395,13 @@ class Lessons:
         if not self.available:
             return []
         with closing(self.ledger._connect()) as conn:
+            # Name both scopes in the ledger's CHECK so source_contact_scope can seek this session.
+            # IFNULL has the same two-argument semantics as COALESCE. Keeping the expression distinct
+            # from source_occurrence_time avoids scanning the owner's entire history in time order.
             rows = conn.execute(
-                "SELECT turn_id, messages_json, coalesce(occurred_at, ingested_at) AS at FROM turn_sources "
-                "WHERE contact_id=? AND session_id=? AND turn_id LIKE ? ORDER BY at, rowid",
+                "SELECT turn_id, messages_json, ifnull(occurred_at, ingested_at) AS at FROM turn_sources "
+                "WHERE contact_id=? AND scope IN ('person','session') AND session_id=? AND turn_id LIKE ? "
+                "ORDER BY at, rowid",
                 (self.owner_id, SESSION, PREFIX + "%")).fetchall()
         entries = []
         for row in rows:
@@ -541,7 +576,6 @@ class Lessons:
         lesson the owner's own verdicts taught (the night's replacement of a relay on them takes the owner's class,
         ``topic:<topic>``, and a relay replaces only a relay). The same instruction again is the lesson already there
         (``created`` False), whatever its status."""
-        from .drives import slug
         now = now or self.clock()
         kind = str(fields.get("kind") or "")
         if kind not in KINDS:
@@ -564,7 +598,8 @@ class Lessons:
         from colonymind.secrets.seal import Scope, Staged, map_leaves, seal_text
         stage, scope = Staged(), Scope(contact_id=str(self.owner_id), session_id=SESSION)
         vault = getattr(self.ledger, "vault", None)
-        words = map_leaves({**values, "topic": " ".join(str(fields.get("topic") or "").split()), "note": note},
+        topic = fields.get("topic")
+        words = map_leaves({**values, "topic": " ".join(topic.split()) if isinstance(topic, str) else "", "note": note},
                            lambda text: seal_text(text, scope=scope, vault=vault, stage=stage))
         for name, limit in (("title", TITLE_CHARS), ("when_to_use", WHEN_CHARS), ("content", CONTENT_CHARS),
                             ("note", NOTE_CHARS)):
@@ -572,7 +607,9 @@ class Lessons:
                 raise ValueError(f"{name} is at most {limit} characters, a secret in it counted as its sealed "
                                  "reference")
         values, note = {name: words[name] for name in values}, words["note"]
-        signature = f"{RELAYED_CLASS}{slug(words['topic'] or values['title'])}"
+        # Operators may omit the topic to use the sealed title as the name.
+        unnamed = topic is None or (isinstance(topic, str) and not topic.strip())
+        signature = RELAYED_CLASS + _lesson_topic(values["title"] if unnamed else words["topic"], values)
         folded = self._fold()
         ident = self._ident(folded, signature, kind, values["content"], values["when_to_use"])
         if ident in folded:
@@ -604,10 +641,10 @@ class Lessons:
     def count_unavailable(self) -> None:
         self._counts[lesson_match.UNAVAILABLE] += 1
 
-    def _related(self, lessons: Sequence[Lesson], work: Optional[lesson_match.Work]) -> List[Tuple[float, Lesson]]:
-        """The lessons related to the work by meaning, most related first (a tie: the newer admission first): the
-        cosine of the lesson's vector and the work's at or above the bound for the work's embedding. A lesson with no
-        vector of that embedding is not considered; an embedding measured below the floor relates nothing."""
+    def _related(self, lessons: Sequence[Lesson], work: Optional[lesson_match.Work], *,
+                 slots: int) -> List[Tuple[float, Lesson]]:
+        """Qualify by the measured cosine bound for the work's embedding. When learning is on, recent
+        verified wins can break close matches. Missing vectors and below-floor embeddings never qualify."""
         if work is None or not lessons:
             return []
         bound, _ = lesson_match.bound_for(lesson_match.identity_mapping(work.identity))
@@ -621,7 +658,16 @@ class Lessons:
                 score = lesson_match.cosine(work.vector, vector)
                 if score >= bound:
                     scored.append((score, lesson))
-        return sorted(scored, key=lambda item: (item[0], item[1].admitted_at or "", item[1].id), reverse=True)
+        ranked = sorted(scored, key=lambda item: (item[0], item[1].admitted_at or "", item[1].id), reverse=True)
+        if self.learning and len(ranked) > 1:
+            try:
+                return lesson_outcomes.rerank(
+                    ranked, lambda: self._use_rows(self.clock(), limit=lesson_outcomes.RECENT_ROWS),
+                    lesson_ids_of, self._row_result, slots=slots)
+            except Exception as error:
+                # An unavailable history must not suppress the ordinary semantic match.
+                logger.debug("lesson history unavailable (%s)", type(error).__name__)
+        return ranked
 
     async def _work(self, text: str, wanted: Sequence[Lesson]) -> Optional[lesson_match.Work]:
         """The work's vector in the index's query format, or None (nothing by meaning for the call). No call is made
@@ -697,9 +743,11 @@ class Lessons:
         lessons = [lesson for lesson in self.served() if lesson.id not in standing_ids]
         own = sorted((lesson for lesson in lessons if lesson.signature == signature),
                      key=lambda lesson: lesson.status != "active")
-        others = [lesson for lesson in lessons if lesson.status == "active" and lesson.signature != signature]
-        chosen = [(lesson, "own_class") for lesson in own] + [(lesson, "meaning")
-                                                               for _, lesson in self._related(others, work)]
+        chosen = [(lesson, "own_class") for lesson in own]
+        if len(chosen) < TASK_LESSONS:
+            others = [lesson for lesson in lessons if lesson.status == "active" and lesson.signature != signature]
+            matches = self._related(others, work, slots=TASK_LESSONS - len(chosen))
+            chosen.extend((lesson, "meaning") for _, lesson in matches)
         return [(lesson, "standing") for lesson, _ in standing] + chosen[:TASK_LESSONS]
 
     def for_task(self, candidate: Any, *, work: Optional[lesson_match.Work] = None) -> Tuple[List[str], List[str]]:
@@ -715,9 +763,11 @@ class Lessons:
         if not self.enabled or not self.available:
             return [], [], {}
         signature = task_signature(candidate)
-        wanted = [lesson for lesson in self.served() if lesson.status == "active" and lesson.signature != signature]
+        pins = self.standing_ids()
+        available = [lesson for lesson in self.served() if lesson.id not in pins]
+        wanted = [lesson for lesson in available if lesson.status == "active" and lesson.signature != signature]
         work = None
-        if wanted:
+        if wanted and sum(lesson.signature == signature for lesson in available) < TASK_LESSONS:
             from colonymind import usage
             with usage.embedding_task("lesson_match"):
                 work = await self._work(lesson_match.task_text(getattr(candidate, "title", ""),
@@ -744,7 +794,8 @@ class Lessons:
     def _turn(self, query: Any, lessons: Sequence[Lesson], work: Optional[lesson_match.Work], *, session_id: str,
               record: bool, now: datetime | None) -> Tuple[str, List[str]]:
         standing_ids = self.standing_ids()
-        related = self._related([lesson for lesson in lessons if lesson.id not in standing_ids], work)
+        related = self._related([lesson for lesson in lessons if lesson.id not in standing_ids], work,
+                                slots=TURN_LESSONS)
         if not related:
             return "", []
         best = related[0][1]
@@ -755,7 +806,7 @@ class Lessons:
         return best.section(), [best.id]
 
     async def turn_lesson(self, query: Any, *, session_id: str, record: bool = True, now: datetime | None = None,
-                          still: Optional[Callable[[], bool]] = None) -> Tuple[str, List[str]]:
+                          turn_id: str | None = None, still: Optional[Callable[[], bool]] = None) -> Tuple[str, List[str]]:
         """``for_turn`` on the owner's turn: the query's vector reused from the recall's vector lane, else one embed
         call within the turn's budget; the owner's turn never waits on a lesson vector (a lesson without one is
         skipped, and the night makes it). The faculty, and ``still`` (whether the turn may still get a lesson: the
@@ -780,8 +831,9 @@ class Lessons:
         text, ids = await producers.read(self._turn, query, lessons, work, session_id=session_id,
                                         record=False, now=now, default=("", []))
         if record and ids and session_id and not session_id.startswith("mind:"):
-            turn_budget.defer_write(self.record_use, session_id=session_id, lesson_ids=ids,
-                                    served=served_key(query), now=now, match_kind="meaning")
+            turn_budget.defer_visible_write("colonymind-lessons", text, self.record_use,
+                session_id=session_id, lesson_ids=ids, served=served_key(query), turn_id=turn_id, now=now,
+                match_kind="meaning")
         return text, ids
 
     def record_use(self, *, session_id: str, lesson_ids: Iterable[str], served: str,
@@ -792,13 +844,15 @@ class Lessons:
         written before the turn is captured; the night finds the message it served and scores it by the owner's next
         message in the session (``_score``)."""
         now = now or self.clock()
+        # Reassembling one turn is a retry. Asking again with identical words is a new use.
+        turn_id = str(turn_id or "").strip() or None
         for ident in dict.fromkeys(str(item) for item in lesson_ids if str(item)):
             try:
                 row, created = self.store.create_intention(
                     kind="note", type=USE_TYPE, title=f"lesson {ident} in session {session_id}"[:160],
                     drive="mastery", cls="internal", decision="act",
                     decision_reason="a lesson in the owner's turn context", status="done",
-                    dedup_key=f"{USE_TYPE}:{session_id}:{ident}:{served}" + (f":{turn_id}" if standing else ""),
+                    dedup_key=f"{USE_TYPE}:{session_id}:{ident}:{served}" + (f":{turn_id}" if turn_id or standing else ""),
                     hermes_kind="none", source_type="session",
                     source_id=session_id, context={"lesson_id": ident, "session_id": session_id, "served": served,
                                                    **({"match": match_kind} if match_kind else {}),
@@ -917,42 +971,50 @@ class Lessons:
                     self.ledger, owner_id=self.owner_id, lineage=[], evidence=metadata):
                 return "none"
         if verified == "check":
-            return "check" if check_kind(row) in EXTERNAL_CHECKS else "none"
+            return "check" if self._check_passed(row) is not None else "none"
         return verified if verified in VERIFYING_SOURCES else "none"
 
     def _check_passed(self, row: Any) -> Optional[bool]:
         if check_kind(row) not in EXTERNAL_CHECKS:
             return None
         metadata = getattr(row, "result_metadata", None) or {}
-        passed = (metadata.get("check") or {}).get("passed") if isinstance(metadata, dict) else None
+        check = metadata.get("check") if isinstance(metadata, dict) else None
+        passed = check.get("passed") if isinstance(check, dict) else None
         return passed if isinstance(passed, bool) else None
 
     def use_result(self, row: Any) -> Optional[str]:
         """A task or goal that carried a lesson: ``win``, ``loss`` or ``None`` (unscored)."""
         outcome, verdict = getattr(row, "outcome", None), getattr(row, "verdict", None)
         source = self.verified_source(row)
-        passed = self._check_passed(row)
         if outcome == "done":
-            if (verdict in WIN_VERDICTS and source == "owner") or passed is True:
-                return "win"
-            if passed is False or (verdict in LOSS_VERDICTS and source == "owner"):
-                return "loss"
+            # A later owner correction replaces the original check. Never
+            # bypass a rejected hand provenance check via raw metadata.
+            if source == "owner":
+                if verdict in WIN_VERDICTS:
+                    return "win"
+                if verdict in LOSS_VERDICTS:
+                    return "loss"
+            if source == "check":
+                return "win" if self._check_passed(row) else "loss"
             return None
         if outcome == "failed" and source in VERIFYING_SOURCES:
             return "loss"
         return None
 
-    def _use_rows(self, now: datetime) -> List[Any]:
+    def _use_rows(self, now: datetime, *, limit: int | None = None) -> List[Any]:
         rows = getattr(self.store, "lesson_rows", None)
         if not callable(rows):
             return []
-        return [row for row in rows(since=now - TALLY_WINDOW)
+        bounds = {"limit": limit} if limit is not None else {}
+        return [row for row in rows(since=now - TALLY_WINDOW, **bounds)
                 if row.kind in {"task", "goal"} or row.type == USE_TYPE]
 
     def _row_result(self, row: Any) -> Optional[str]:
         if row.type == USE_TYPE:
             use = (row.result_metadata or {}).get("use") if isinstance(row.result_metadata, dict) else None
-            result = use.get("result") if isinstance(use, dict) else None
+            if not isinstance(use, dict) or use.get("verified") != "owner" or not use.get("turn") or not use.get("served"):
+                return None
+            result = use.get("result")
             return result if result in {"win", "loss"} else None
         return self.use_result(row)
 
@@ -1118,8 +1180,8 @@ class Lessons:
         """Every add and supersede of the night through the gate; the ambiguous band in one labelling call.
         A supersession the gate finds only ambiguous against its own target is the replacement it says it is:
         the verified owner evidence already names the lesson it changes, and a second model's "same" must not
-        turn the owner's changed instruction into a witness on the old one (only an identical lesson, the
-        hash, or a same-form paraphrase is a restatement)."""
+        turn the owner's changed instruction into a witness on the old one. Likewise a similarity match
+        cannot override a directly evidenced value change. Exact repeats remain witnesses."""
         from colonymind.memory.learning import LABEL_SCHEMA, LABEL_SYSTEM, LABEL_TASK, Decision, NoveltyGate
         pending = []
         for plan in plans:
@@ -1127,8 +1189,10 @@ class Lessons:
                 continue
             decision, match_text = await self._gate(plan["fields"])
             target = plan.get("target")
-            if (plan["op"] == "supersede" and target is not None and decision.verdict == "ambiguous"
-                    and decision.match == target.id):
+            value_change = (decision.verdict == "repeat" and decision.step == "similarity"
+                            and plan.get("value_change"))
+            if (plan["op"] == "supersede" and target is not None and decision.match == target.id
+                    and (decision.verdict == "ambiguous" or value_change)):
                 decision = Decision("novel", "supersede", target.id, decision.score)
             plan["gate"] = decision
             if decision.verdict == "ambiguous":
@@ -1314,25 +1378,24 @@ class Lessons:
 
     # -- the night ------------------------------------------------------------------------------
 
-    def _owner_sessions(self, now: datetime) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-        """The owner's own sessions with a turn after the watermark and at least two owner messages (a
-        verdict follows work), newest first, each with its last turns; and the newest turn time read."""
+    def _owner_sessions(self, now: datetime) -> Tuple[List[Dict[str, Any]], Optional[str], lesson_queue.Deferred]:
+        """Read at most six qualifying owner sessions and prepare the next cursor."""
         self._work_coverage = {'session_limit': LESSON_SESSIONS, 'turn_limit': LESSON_SESSION_TURNS,
                                'sessions_reviewed': 0, 'sessions_omitted': 0, 'sessions_with_omitted_turns': 0}
         if not self.available:
-            return [], None
+            return [], None, lesson_queue.Deferred()
         watermark = (self.mind_state.get(WATERMARK) or {}).get("text") if self.mind_state is not None else None
         since = str(watermark or (now - FIRST_LOOK).astimezone(timezone.utc).isoformat())
         from .consolidate import SELF_TURN_SQL
+        from colonymind.memory import curated
+        saved = (self.mind_state.get(lesson_queue.PENDING) or {}).get("text") if watermark else None
         with closing(self.ledger._connect()) as conn:
-            recent = conn.execute(
-                f"SELECT s.session_id, max(coalesce(s.occurred_at, s.ingested_at)) AS last_at FROM turn_sources s "
-                f"WHERE s.contact_id=? AND s.scope='person' AND {SELF_TURN_SQL} "
-                f"AND coalesce(s.occurred_at, s.ingested_at) > ? GROUP BY s.session_id ORDER BY last_at DESC",
-                (self.owner_id, since)).fetchall()
-            sessions, newest = [], None
-            for item in recent:
-                newest = max(newest or "", str(item["last_at"]))
+            conn.execute("BEGIN")  # Capture revision identities and their messages in one read snapshot.
+            recent = lesson_queue.candidates(conn, self.owner_id, since, saved)
+            newest = max((item["last_at"] for item in recent if not item["pending"]), default=None)
+            sessions = []
+            examined = 0
+            for examined, item in enumerate(recent, 1):
                 rows = conn.execute(
                     f"SELECT s.turn_id, s.messages_json, coalesce(s.occurred_at, s.ingested_at) AS at "
                     f"FROM turn_sources s WHERE s.contact_id=? AND s.session_id=? AND s.scope='person' "
@@ -1341,8 +1404,14 @@ class Lessons:
                 if len(rows) > LESSON_SESSION_TURNS:
                     self._work_coverage['sessions_with_omitted_turns'] += 1
                 rows = rows[:LESSON_SESSION_TURNS]
+                # Curated withdrawals leave historical rows intact. Only a contiguous
+                # suffix preserves the reply immediately preceding a verdict.
+                withdrawn = curated.forgotten_among(self.ledger, (row["turn_id"] for row in rows), conn=conn)
                 turns = []
                 for row in reversed(rows):
+                    if row["turn_id"] in withdrawn:
+                        turns.clear()
+                        continue
                     try:
                         messages = json.loads(row["messages_json"])
                     except ValueError:
@@ -1357,12 +1426,16 @@ class Lessons:
                         and message["content"].strip()]})
                 owner_messages = sum(role == "user" for turn in turns for role, _ in turn["messages"])
                 if owner_messages >= 2:
-                    sessions.append({"session_id": str(item["session_id"]), "turns": turns})
+                    session = {"session_id": str(item["session_id"]), "turns": turns}
+                    if item["pending"]:
+                        session["pending_key"] = item["key"]
+                    sessions.append(session)
                 if len(sessions) >= LESSON_SESSIONS:
                     break
             self._work_coverage['sessions_reviewed'] = len(sessions)
             self._work_coverage['sessions_omitted'] = max(0, len(recent) - len(sessions))
-        return sessions, newest
+        deferred = lesson_queue.remainder(recent[examined:], LESSON_SESSIONS * FIRST_LOOK.days)
+        return sessions, newest, deferred
 
     def _session_uses(self, session_ids: Iterable[str], now: datetime) -> Dict[str, List[Any]]:
         wanted = set(session_ids)
@@ -1398,7 +1471,7 @@ class Lessons:
         """What the night's lesson call sees, every item labelled: the owner's messages (``tN``), the
         verified results (``iN``) and the current lessons they bear on."""
         from .outcomes import hermes_reason
-        sessions, newest = self._owner_sessions(now)
+        sessions, newest, deferred = self._owner_sessions(now)
         from colonymind.work.verdicts import reply_identities
         identities = reply_identities(sessions)
         uses = self._session_uses([item["session_id"] for item in sessions], now)
@@ -1457,17 +1530,19 @@ class Lessons:
             lines.append("Current lessons (id | status | kind | source | signature | title | when | content):")
             lines += [f"{lesson.id} | {lesson.status} | {lesson.kind} | {lesson.source()} | {lesson.signature} | "
                       f"{lesson.title} | {lesson.when_to_use} | {lesson.content}" for lesson in current]
-        return {"owner": owner, "order": order, "events": events,
+        return {"owner": owner, "order": order, "events": events, "uses": uses,
                 "lessons": {lesson.id: lesson for lesson in current},
                 "text": "\n".join(lines), "newest": newest, "sessions": sessions,
-                "work_coverage": self._work_coverage}
+                "work_coverage": self._work_coverage, "deferred": deferred}
 
     @staticmethod
     def _verdicts(verdicts: Any, packet: Mapping[str, Any], night: Any) -> Dict[str, str]:
         """The owner messages the answer reports as verdicts on the agent's work, checked: a labelled owner
-        message that follows an agent reply in its session, quoted exactly. ``{label: "right" | "wrong"}``;
-        the first report of a message counts. Only these are the ``owner`` verifier (architecture 4.8)."""
+        message that follows an agent reply in its session, quoted exactly. Return ``{label: "right" | "wrong"}``.
+        Repeated judgments count once. Contradictory judgments of the same owner message
+        must not verify anything, regardless of their order in the model response."""
         judged: Dict[str, str] = {}
+        conflicts: set[str] = set()
         for verdict in verdicts if isinstance(verdicts, list) else []:
             if not isinstance(verdict, dict) or verdict.get("work_was") not in {"right", "wrong"}:
                 continue
@@ -1478,9 +1553,13 @@ class Lessons:
                 rejected = packet.setdefault("rejected_verdicts", [])
                 rejected.append(owner["turn_id"] if owner is not None else label)
                 continue
-            if label in judged and judged[label] != verdict['work_was']:
-                packet.setdefault('ambiguous_verdicts', []).append(label)
-            judged.setdefault(label, verdict["work_was"])
+            if judged.setdefault(label, verdict["work_was"]) != verdict["work_was"]:
+                conflicts.add(label)
+        if conflicts:
+            packet["ambiguous_verdicts"] = sorted(conflicts)
+            for label in conflicts:
+                del judged[label]
+            night.count("lesson_verdicts_conflicted", len(conflicts))
         return judged
 
     async def _vetted(self, judged: Dict[str, str], packet: Mapping[str, Any], night: Any) -> Dict[str, str]:
@@ -1535,11 +1614,33 @@ class Lessons:
                 return None
         return sources
 
+    def _value_change(self, target: Lesson, content: str, value: str, quote: Any, cites: Sequence[str],
+                      packet: Mapping[str, Any], judged: Mapping[str, str]) -> bool:
+        """Only the owner correcting the answer that actually received this lesson can defeat similarity."""
+        from .lesson_corrections import replaced_value
+        if target.verified != "owner" or not all(judged.get(label) == "wrong" for label in cites):
+            return False
+        for label in cites:
+            owner = packet["owner"][label]
+            turn = owner.get("reply_turn_id")
+            if not turn or not quoted(quote, owner["text"]):
+                continue
+            labels = packet["order"][owner["session_id"]]
+            pos = labels.index(label)
+            if not pos or not replaced_value(target.content, content, value, reply=owner["reply"],
+                                          quote=quote, message=owner["text"]):
+                continue
+            for row in packet.get("uses", {}).get(owner["session_id"], []):
+                if (isinstance(row.context, dict) and row.context.get("turn_id") == turn
+                        and target.id in lesson_ids_of(row) and self._served(row, labels, packet) == labels[pos - 1]):
+                    return True
+        return False
+
     def _validate(self, op: Any, packet: Mapping[str, Any],
                   judged: Mapping[str, str]) -> Tuple[Optional[Dict[str, Any]], str]:
         """One operation checked against the packet and the checked verdicts (``_verdicts``); ``(plan, "")``
         or ``(None, why)``."""
-        from .drives import failure_signature, slug
+        from .drives import failure_signature
         if not isinstance(op, dict) or op.get("op") not in OPS:
             return None, "unknown operation"
         if op["op"] in {"retire", "supersede"} and op.get("lesson_id") in self.standing_ids():
@@ -1591,10 +1692,7 @@ class Lessons:
                 # relays' class for the owner's class of the same topic.
                 signature = OWNER_CLASS + signature[len(RELAYED_CLASS):]
         elif owner_labels:
-            topic = slug(str(op.get("topic") or "")[:80])
-            if not topic:
-                return None, "an owner lesson names its topic"
-            signature = f"{OWNER_CLASS}{topic}"
+            signature = OWNER_CLASS + _lesson_topic(op.get("topic"), values)
         else:
             row = packet["events"][cites[0]]
             signature = failure_signature(row.to_dict())
@@ -1602,8 +1700,12 @@ class Lessons:
         if corrected and not any(_folded(corrected) in _folded(packet["owner"][label]["text"])
                                  for label in owner_labels):
             corrected = ""
-        return {"op": kind, "target": target, "cites": cites, "verified": strongest, "corrected_value": corrected,
-                "fields": {"signature": signature, "kind": lesson_kind, **values}}, ""
+        plan = {"op": kind, "target": target, "cites": cites, "verified": strongest, "corrected_value": corrected,
+                "fields": {"signature": signature, "kind": lesson_kind, **values}}
+        if target is not None and corrected and self._value_change(
+                target, values["content"], corrected, op.get("quote"), cites, packet, judged):
+            plan["value_change"] = True
+        return plan, ""
 
     def _lineage(self, cites: Sequence[str], packet: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
         """(evidence refs, lineage turn ids) of the cited items: the owner turns, and each result's
@@ -1693,11 +1795,13 @@ class Lessons:
 
     @staticmethod
     def _served(row: Any, labels: Sequence[str], packet: Mapping[str, Any]) -> Optional[str]:
-        """The owner message a turn's lesson use served: the one of its session with the use's key, the
-        nearest in time when the owner said the same words twice; None when it is not in the packet."""
+        """Match a captured owner message by turn and words. Only legacy unkeyed uses rely on time."""
         context = row.context if isinstance(getattr(row, "context", None), dict) else {}
         key, created = context.get("served"), _utc(row.created_at)
         matches = [label for label in labels if key and packet["owner"][label]["key"] == key]
+        if turn_id := context.get("turn_id"):
+            matches = [label for label in matches if packet["owner"][label]["turn_id"] == turn_id]
+            return matches[0] if len(matches) == 1 else None
         if len(matches) < 2 or created is None:
             return matches[0] if matches else None
 
@@ -1716,6 +1820,12 @@ class Lessons:
         by_session = self._session_uses([item["session_id"] for item in packet["sessions"]], now)
         for session_id, rows in by_session.items():
             labels = packet["order"].get(session_id) or []
+            # An old host and a new host may both record one turn. A retry across the
+            # transition must not score it twice, even after a restart.
+            credited = set()
+            for row in rows:
+                if self._row_result(row) is not None:
+                    credited.update((ident, str(row.result_metadata["use"]["served"])) for ident in lesson_ids_of(row))
             for row in rows:
                 metadata = dict(row.result_metadata or {}) if isinstance(row.result_metadata, dict) else {}
                 served = None if metadata.get("use") else self._served(row, labels, packet)
@@ -1725,9 +1835,16 @@ class Lessons:
                 verdict = labels[position] if position < len(labels) else None
                 if verdict not in judged:
                     continue
+                served_id = packet["owner"][served]["turn_id"]
+                keys = {(ident, served_id) for ident in lesson_ids_of(row)}
+                if keys & credited:
+                    # Close the extra record before the original turns leave the bounded packet.
+                    metadata["use"] = {"result": "duplicate", "served": served_id}
+                    self.store.update(row.id, result_metadata=metadata)
+                    continue
+                credited.update(keys)
                 metadata["use"] = {"result": "win" if judged[verdict] == "right" else "loss", "verified": "owner",
-                                   "turn": packet["owner"][verdict]["turn_id"],
-                                   "served": packet["owner"][served]["turn_id"]}
+                                   "turn": packet["owner"][verdict]["turn_id"], "served": served_id}
                 self.store.update(row.id, result_metadata=metadata)
                 night.count("lesson_uses_scored")
 
@@ -1742,20 +1859,27 @@ class Lessons:
                 uses = learning.unscored(conn, [item["session_id"] for item in packet["sessions"]])
                 for session_id, rows in uses.items():
                     labels = packet["order"].get(session_id) or []
-                    scored = set()
                     for use in rows:
                         matches = [label for label in labels if packet["owner"][label]["key"] == use["served"]]
                         if not matches:
                             continue
-                        served = min(matches, key=lambda label: abs(
-                            ((_utc(packet["owner"][label]["at"]) or now).timestamp()) - float(use["at"])))
+                        # The host records a turn id, or at:<nanoseconds> when it has none.
+                        # Only timestamp and legacy records may fall back to the nearest matching text.
+                        occurrence = str(use.get("occurrence") or "").strip()
+                        exact = [label for label in matches if packet["owner"][label]["turn_id"] == occurrence]
+                        if exact or (occurrence and not re.fullmatch(r"at:[0-9]+", occurrence)):
+                            if len(exact) != 1:
+                                continue
+                            served = exact[0]
+                        else:
+                            served = min(matches, key=lambda label: abs(
+                                ((_utc(packet["owner"][label]["at"]) or now).timestamp()) - float(use["at"])))
                         position = labels.index(served) + 1
                         if position >= len(labels):
                             continue                  # the owner has not answered yet
-                        if (served, use["item_id"]) in scored:
-                            learning.score_use(conn, use, "duplicate")      # the same turn, recorded twice
+                        use = learning.bind_serving(conn, use, packet["owner"][served]["turn_id"])
+                        if use is None:
                             continue
-                        scored.add((served, use["item_id"]))
                         verdict = judged.get(labels[position])
                         if verdict is None:
                             learning.score_use(conn, use, "unjudged")
@@ -1778,8 +1902,16 @@ class Lessons:
             metadata = dict(row.result_metadata or {}) if isinstance(row.result_metadata, dict) else {}
             metadata["lessons_seen"] = self._seen_key(row)
             self.store.update(row.id, result_metadata=metadata)
-        if packet["newest"] and self.mind_state is not None:
-            self.mind_state.set(WATERMARK, text=str(packet["newest"]), now=now)
+        if self.mind_state is not None:
+            # Save the remaining revisions first. A crash before the watermark
+            # moves leaves fresh rows eligible for the existing idempotent retry.
+            pending = packet["deferred"].text
+            if pending:
+                self.mind_state.set(lesson_queue.PENDING, text=pending, now=now)
+            elif self.mind_state.get(lesson_queue.PENDING):
+                self.mind_state.delete(lesson_queue.PENDING)
+            if packet["newest"]:
+                self.mind_state.set(WATERMARK, text=str(packet["newest"]), now=now)
 
     async def night(self, night: Any, now: datetime, *, call: Any, on_verdicts=None) -> None:
         """The night's lesson stage: one call, validated operations, scored uses, then ``review``; then the vectors
@@ -1803,14 +1935,33 @@ class Lessons:
 
     async def _review_night(self, night: Any, now: datetime, *, call: Any, on_verdicts=None) -> None:
         """The lesson call and what follows it (``night``)."""
+        from .consolidate import completed_batch
         packet = self._packet(now)
         judged = {}
         if packet["owner"] or packet["events"]:
             answer = await call(night, task=LESSON_TASK, system=LESSON_SYSTEM, user=packet["text"],
                                 schema=LESSON_SCHEMA, max_output_tokens=OUTPUT_TOKENS)
-            if answer is None:
+            if not completed_batch(night, LESSON_SCHEMA, answer):
+                return
+            from colonymind.memory import curated
+            sources = [turn["turn_id"] for session in packet["sessions"] for turn in session["turns"]]
+
+            def stale():
+                if sources and any(curated.forgotten_mask(self.ledger, sources)):
+                    night.count("lesson_packets_withdrawn")
+                    return True
+                if not lesson_queue.current(self.ledger, self.owner_id, packet["sessions"]):
+                    night.count("lesson_packets_superseded")
+                    return True
+                return False
+
+            if stale():
                 return
             judged = await self._vetted(self._verdicts(answer.get("verdicts"), packet, night), packet, night)
+            if conflicts := packet.get("ambiguous_verdicts"):
+                refs = [f"turn:{packet['owner'][label]['turn_id']}" for label in conflicts]
+                self._log("rejected", "verdict", "conflicting judgments of the same owner message",
+                          None, list(dict.fromkeys(refs))[:12])
             for ref in packet.get("rejected_verdicts", []):
                 self._log("rejected", "verdict", "not a quoted verdict on the agent's earlier work", None, [f"turn:{ref}"])
             plans: List[Dict[str, Any]] = []
@@ -1831,6 +1982,10 @@ class Lessons:
                 plans.append(plan)
             if self.learning:
                 await self._gate_plans(plans, night, call)
+            # Vetting and novelty checks can await another model. Recheck
+            # the packet once before applying, scoring or handing it off.
+            if stale():
+                return
             for plan in plans:
                 from colonymind.hands.runtime import admit_hand_plan
                 if not await admit_hand_plan(self, plan, packet, judged, night):
@@ -1841,6 +1996,11 @@ class Lessons:
         if on_verdicts is not None:
             on_verdicts(packet, judged, night, now)
         self._mark(packet, now)
+        deferred = packet["deferred"]
+        if deferred.waiting:
+            night.count("lesson_sessions_deferred", deferred.waiting)
+        if deferred.dropped:
+            night.count("lesson_sessions_overflow", deferred.dropped)
         changed = self.review(now, self.tally(now))
         for key, ids in changed.items():
             if ids:
@@ -1863,7 +2023,7 @@ class Lessons:
 
 
 __all__ = ["CURRENT", "EXTERNAL_CHECKS", "NOTE_CHARS", "OWNER_CLASS", "RELAYED", "RELAYED_CLASS", "REFLECTOR_FORMAT", "REFLECTOR_OPS", "LESSON_SCHEMA", "LESSON_SYSTEM", "LESSON_TASK", "WATERMARK", "KINDS", "LINE_CHARS", "Lesson", "Lessons", "MIN_SHARED", "RELEVANCE",
-           "RETIRE_RATE", "RETIRE_USES", "SECTION_CHARS", "STATUSES", "TALLY_WINDOW", "TASK_HEADING",
+           "RETIRE_RATE", "RETIRE_USES", "SECTION_CHARS", "TURN_SECTION_CHARS", "STATUSES", "TALLY_WINDOW", "TASK_HEADING",
            "TASK_LESSONS",
            "TURN_LESSONS", "VERIFYING_SOURCES", "lesson_id", "lesson_ids_of", "relevance", "relevant",
-           "served_key", "task_signature", "terms"]
+           "served_key", "task_signature", "terms", "topic_key"]

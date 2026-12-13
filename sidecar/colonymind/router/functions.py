@@ -281,6 +281,11 @@ def candidates(snapshot, role_name, context, *, has_images, has_tools):
         if b.tokens_per_second < role.min_tokens_per_second or b.concurrency < role.min_concurrency: continue
         if endpoint_host(b, snapshot) is None: continue
         output.append(b)
+    # Reorder only the eligible list shared by hints, output budgets and dispatch.
+    # Stable sort preserves the configured order of all other candidates.
+    preferred = context.get('preferred_binding')
+    if isinstance(preferred, str) and preferred:
+        output.sort(key=lambda binding: binding.name != preferred)
     return output
 
 

@@ -41,7 +41,8 @@ from colonymind.instinct import deliberate as typed_decisions
 
 from . import (ask_origin, audit, drives as drive_functions, gate as gate_functions, outreach as outreach_functions,
                reactions)
-from .affect import SECTION_CHARS, Affect, postponable
+from . import agenda, goal_continuity, research_plan, research_review, trials
+from .affect import SECTION_CHARS, Affect
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
     GRANTS_CHANGED, GRANTS_FINGERPRINT, LEVELS, LINEAGE, MAY_CONTACT, REACH, Effect, Grant, Policy, Verdict, ask_expiry,
@@ -343,6 +344,7 @@ class Mind:
         self.mind_state = self.concerns.state
         from .ideas import Ideas
         self.ideas = Ideas(self)
+        self.trials = trials.Trials(self)
         self.store._ideas = self.ideas
         self.allows = Allows(self.mind_state, clock=self.clock)
         self.allow_settings = allow_rules.Settings.from_config(mind.get("asks"))
@@ -367,7 +369,8 @@ class Mind:
                                state_on=self.faculties["affect"], rules_on=self.faculties["affect_rules"],
                                tz=self.tz, clock=self.clock)
         self.deliberation = Deliberation(router, clock=self.clock, tokens_allowed=self.authority.tokens_allowed,
-                                         enabled=self.faculties["deliberation"], budgets=self.policy.budgets)
+                                         enabled=self.faculties["deliberation"], budgets=self.policy.budgets,
+                                         methods=self.trials.methods)
         self.composer = Composer(router, clock=self.clock, tokens_allowed=self.authority.tokens_allowed,
                                  enabled=self.faculties["people"])
         self.goals = Goals(store, budgets=self.policy.budgets, clock=self.clock,
@@ -488,6 +491,7 @@ class Mind:
         night = self._consolidation_task
         if night is not None and not night.done():
             night.cancel()          # what it wrote stays; the next due tick after ``mind on`` runs it again
+        self.trials.cancel()
         self.lessons.cancel_fill()  # a lesson vector fill in flight too; the next night fills the rest
         cancelled = self.outbox.cancel_unsent("mind off", owed=self.authority.OWED_OWNER_TYPES)
         row, created = self.store.create_intention(
@@ -591,10 +595,16 @@ class Mind:
         self.mind_state.delete(f"interest_quiet:{slug(topic)}")
         candidate = drive_functions.research_candidate(topic=topic, why="the owner settled it", sources=[cause],
                                                        salience=0.0, now=now)
-        for row in self.store.intentions(status=["approved", "proposed"], kind=["task", "goal"], limit=500):
-            if row.dedup_base == candidate.dedup_base:
+        pending = self.store.intentions(status=["approved", "proposed", "asked"], kind=["task"], limit=500)
+        for row in [*pending, *self.goals.open()]:
+            # Older adopted goals kept the interest's source but lost its weekly research base.
+            legacy = (row.kind == "goal" and not row.dedup_base and row.drive == "curiosity"
+                      and row.source_type == "interest" and row.source_id == candidate.source_id)
+            if row.dedup_base == candidate.dedup_base or legacy:
                 self.outcomes.record(row.id, status="cancelled", summary="the owner settled it", by="owner",
                                      implicit_verdict=False)
+                if row.kind == "goal":
+                    self._retire_steps(row, "the owner settled it", now)
         concern, _ = self.concerns.bump(drive="curiosity", kind="interest", summary=topic, salience=0.0,
                                         dedup_key=candidate.dedup_key, sources=[cause], detail=candidate.as_detail(),
                                         now=now)
@@ -641,6 +651,7 @@ class Mind:
                 task.cancel()
         self._task = None
         await self.ideas.close()
+        await self.trials.close()
         night = self._consolidation_task
         if night is not None and not night.done():
             night.cancel()
@@ -732,6 +743,7 @@ class Mind:
             asks = self.store.intentions(status=["asked"], limit=200)
             summary["ask_messages"] = await self._deliver_asks(asks, now)
             summary["full_asks_resent"] = self.outbox.refresh_full_views(asks)
+            self.trials.schedule(now, summary)
             return summary
 
     def _chat_last(self) -> tuple[Optional[datetime], Optional[datetime]]:
@@ -922,10 +934,16 @@ class Mind:
             reason = "people faculty off: contact check-ins are the people faculty's"
         if reason is None and row.type == WISH_TYPE and not self.faculties["wishes"]:
             reason = "the wishes faculty is off"
+        if reason is None and row.type == "project_execution" and not self.ideas.project_current(row):
+            reason = "the project plan, scope or sources changed"
         if reason is None and row.parent_goal_id:
             goal = self.store.get(row.parent_goal_id)
             if goal is None or goal.status != "approved":
                 reason = f"goal {row.parent_goal_id} is {goal.status if goal is not None else 'gone'}"
+            elif not goal_continuity.current(self.store, self.mind_state, goal, self.clock()):
+                reason = "previous research or owner interest changed"
+            elif not self.goals.step_current(goal, row, self.clock()):
+                reason = "research plan expired or its prerequisites changed"
         return reason
 
     def _commitment_stale_reason(self, row: StoredInitiative) -> Optional[str]:
@@ -1253,8 +1271,8 @@ class Mind:
             # The bulk floor is decided on every way a message is queued: its concern's reach counts here too.
             reached = self._row_reach(row, now)
             verdict = self.authority.decide(kind=row.kind or "task", recipient=row.entity_id,
-                                            text=f"{row.description}\n{context.get('text') or context.get('body') or ''}",
-                                            type=row.type, may_contact=may_contact,
+                                            text=self.authority.deferred_text(row), type=row.type, may_contact=may_contact,
+                                            _deferred_goal=row if row.kind == "goal" else None,
                                             toolsets=self.policy.worker_toolsets, now=now,
                                             cooldown_hours=context.get("cooldown_hours"), reached=reached)
             verdict = self._owner_word(verdict, type=row.type, ask_owner=bool(context.get("ask_owner")))
@@ -1546,7 +1564,7 @@ class Mind:
         if self.router is None:
             return
         engine = self.instinct or instinct_core.shared()
-        for row in self.store.findings(["pending"], sorted(SHARED_FINDINGS)):
+        for row in self._pending_findings(now):
             finding = self._finding(row, now)
             if not outreach_functions.needs_decision(finding):
                 continue
@@ -1564,7 +1582,34 @@ class Mind:
         """Done research-shaped rows whose finding outreach has not settled (``result_metadata.outreach``), found
         by that state whatever their age (a finding set back to pending after days is found again)."""
         self._reconcile_digested(now)
-        return self.store.findings(["pending"], sorted(SHARED_FINDINGS))
+        return self._pending_findings(now)
+
+    def _research_conclusion(self, goal: Optional[StoredInitiative]) -> Optional[StoredInitiative]:
+        """Only a complete, still-supported sequence can nominate a conclusion for outreach."""
+        if goal is None or goal.outcome != "done" or goal.verdict in research_review.NEGATIVE:
+            return None
+        plan = (goal.context or {}).get("plan")
+        if not research_plan.sequential(plan):
+            return None
+        steps = self.goals.steps(goal)
+        final = research_plan.conclusion(plan, steps)
+        if final and goal_continuity.current(self.store, self.mind_state, goal, self.clock()):
+            report = research_review.accepted(final)
+            if report and report.evidence and str(final.result or "").strip():
+                return final
+        return None
+
+    def _pending_findings(self, now: datetime) -> List[StoredInitiative]:
+        """Recheck corrections made after a goal closed, before spending a call or offering its report."""
+        pending = []
+        for row in self.store.findings(["pending"], sorted(SHARED_FINDINGS)):
+            if (row.context or {}).get("plan_kind") == research_plan.KIND:
+                final = self._research_conclusion(self.store.get(row.parent_goal_id)) if row.parent_goal_id else None
+                if final is None or final.id != row.id:
+                    self._mark_finding(row.id, "muted", now)
+                    continue
+            pending.append(row)
+        return pending
 
     def _reconcile_digested(self, now: datetime) -> None:
         """A finding a queued digest carries (``queued``) is ``listed`` once that digest was delivered, and
@@ -2487,8 +2532,16 @@ class Mind:
         outcome still comes back. Steps are raised only for approved goals: a
         goal still asked or deferred owns no work yet.
         """
-        closed = []
-        for item in self.goals.due(now, evaluate=self._evaluate_goal_check):
+        closed, current = [], []
+        for goal in self.goals.open():
+            if goal_continuity.current(self.store, self.mind_state, goal, now):
+                current.append(goal)
+            else:
+                reason = "earlier goal, review horizon or owner interest changed"
+                self.outcomes.record(goal.id, status="cancelled", summary=reason, by="mind", implicit_verdict=False)
+                closed.append({"id": goal.id, "outcome": "cancelled", "why": reason,
+                               "steps_retired": self._retire_steps(goal, reason, now)})
+        for item in self.goals.due(now, evaluate=self._evaluate_goal_check, goals=current):
             goal, outcome, why = item["goal"], item["outcome"], item["why"]
             if outcome == "done":
                 self.outcomes.record(goal.id, status="done", outcome="done", summary=f"goal satisfied: {why}",
@@ -2586,10 +2639,7 @@ class Mind:
         except Exception as error:
             logger.debug("capture backlog unreadable (%s)", type(error).__name__)
             owed = 0
-        waiting: List[str] = []
         for concern in self.concerns.open(limit=200):
-            if len(pairs) >= BROADCAST:
-                break
             if str(concern.dedup_key).startswith(QUESTION_KEY):
                 # A question an earlier build raised and had not formed yet: the mind asks nothing, so it ends here.
                 self.concerns.resolve(concern.id, note="resolved: the mind keeps the newer statement itself", now=now)
@@ -2597,11 +2647,8 @@ class Mind:
             if concern.exhausted or not concern.detail.get("type"):
                 continue
             candidate = Candidate.from_detail(concern.detail)
-            if self._formed(concern.dedup_key, candidate):
-                # The obligation was reported once already (architecture 3.3); it does not compete again.
-                self.concerns.drop(concern.id, note="already intended", now=now)
-                continue
             pairs.append((concern, candidate))
+        pairs = agenda.unformed(pairs, self.store, self.concerns, now)
         by_key = {candidate.dedup_key: concern for concern, candidate in pairs}
         weights = self.effective_weights()
         view = self.feelings.view()
@@ -2611,23 +2658,22 @@ class Mind:
                                        "last_owner_turn": self._owner_last_turn()})
         ranked = eligible([candidate for _, candidate in pairs], threshold=self.act_threshold, drives=weights,
                           base=self.drive_weights, feedback=learned.feedback(self.feedback), affect=view, learned=learned)
+        below = len(pairs) - len(ranked)
+        if goal_continuity.enabled():
+            ranked = [(work, score) for candidate, score in ranked
+                      if (work := goal_continuity.prepare(candidate, self.goals, self.mind_state, now)) is not None]
+        ranked, waiting = agenda.ready(ranked, limit=BROADCAST, owed=owed, deliberation=self.deliberation)
         ranking = learned.ranking(ranked)
         acted = []
         formed: List[Dict[str, Any]] = []
-        reached_out = False
         for candidate, score in ranked:
             concern = by_key.get(candidate.dedup_key)
             if concern is None:
                 continue
-            if candidate.type in OUTREACH_TYPES and reached_out:
-                continue    # one unprompted interruption a tick: the next waits for the interruption to fade
-            if owed and postponable(candidate):
-                waiting.append(candidate.title)
-                continue
             may_adopt = (self.goals.may_adopt() and candidate.drive in {"curiosity", "mastery"}
                          and not candidate.parent_goal_id and not self.goals.taken(candidate))
             # A research topic that already finished in an earlier week becomes a goal when one may be adopted.
-            recurring = may_adopt and self.goals.recurring(candidate)
+            recurring = self.goals.recurring(candidate)
             steps_done: List[str] = []
             if candidate.parent_goal_id:
                 goal = self.store.get(candidate.parent_goal_id)
@@ -2637,18 +2683,31 @@ class Mind:
                 steps_done = self.goals.summaries(goal)
             failing = self.feelings.failing(candidate.topic or concern.summary)
             pitfalls = list(failing.pitfalls) if failing else []
-            lesson_lines, lesson_ids = await self._lessons_for(candidate) if candidate.kind == "task" else ([], [])
-            candidate.lesson_ids = lesson_ids
+            lesson_lines = []
+            if candidate.kind == "task" and not research_plan.replica(candidate.extra):
+                lesson_lines, candidate.lesson_ids = await self._lessons_for(candidate)
+                candidate.lessons_checked = True
+            tried = view.tried if view is not None else ()
+            if research_plan.replica(candidate.extra):
+                failing, steps_done, pitfalls, tried = None, [], [], ()
             shaped = await self.deliberation.form(concern, candidate, open_goals=len(self.goals.open()),
                                                   may_adopt_goal=may_adopt, steps_done=steps_done,
                                                   lessons=[*lesson_lines, *[p for p in pitfalls if p not in lesson_lines]][:2],
-                                                  failing=failing, tried=view.tried if view is not None else (),
+                                                  failing=failing, tried=tried,
                                                   recurring=recurring)
             if shaped.open_ended and not shaped.text:
                 continue  # the tick's one call is spent; the concern waits for the next tick
             if shaped.kind == "goal":
+                if (shaped.goal or {}).get(research_plan.REVISE):
+                    # Spend one ordinary thought, close any pilot reservation and wait for the next eligible tick.
+                    self.trials.methods.bind(candidate, None)
+                    self.concerns.progress(concern.id, progressed=False, note=research_plan.REVISION_NOTE, now=now)
+                    self._charge_unformed(shaped, concern, now)
+                    continue
                 goal_candidate = self.goals.candidate(shaped)
                 if goal_candidate is None:
+                    if (shaped.goal or {}).get(goal_continuity.FIELD):
+                        continue  # Wait for a slot. Never downgrade a review to an unchecked task.
                     shaped.kind, shaped.goal = "task", None  # the budget is full or the topic has its goal: one task
                 else:
                     shaped = goal_candidate
@@ -2661,6 +2720,7 @@ class Mind:
             if explanation:
                 shaped.extra = {**(shaped.extra or {}), "learned": explanation}
             row = await self._form(shaped, score, now)
+            self.trials.methods.bind(candidate, row)
             if row is None:
                 # A thought was spent and formed nothing: charge it (anti-rumination bounds the retries)
                 # and keep the tokens of the call on the books even without an intention row.
@@ -2670,8 +2730,6 @@ class Mind:
             self.concerns.intended(concern.id, row.id, now=now)
             if row.decision == "act":
                 acted.append((candidate, row.id))
-            if row.type in OUTREACH_TYPES:
-                reached_out = True
             if row.type in {*OUTREACH_MESSAGES, OUTREACH_FOLLOWUP}:
                 self._outreach_formed(row, now)
                 from colonymind.plasticity.learners.reply_timing import sent
@@ -2687,7 +2745,7 @@ class Mind:
         if waiting:
             logger.info("optional work waits for %d owner turn(s) capture has not landed: %s", owed,
                         "; ".join(waiting))
-        return formed, len(pairs) - len(ranked)
+        return formed, below
 
     def _charge_unformed(self, candidate: Candidate, concern: Concern, now: datetime) -> None:
         """The tokens of a deliberation call that formed no intention, as an audit note (the daily
@@ -2853,7 +2911,9 @@ class Mind:
             # The deliberated plan before any guidance is appended (affect's note, a recorded view): the
             # identical-plan refusal hashes this, so guidance never makes a repeat look new (map X13).
             context["plan_body"] = candidate.text
-            if candidate.kind == "task" and self.opinions is not None:
+            if context.get("planning_pilot") or context.get("planning_evidence"):
+                context["body"] += "\nReport separate finding: and evidence: lines with a checkable source."
+            if candidate.kind == "task" and self.opinions is not None and not research_plan.replica(context):
                 lines, ids = self.opinions.task_lines(candidate)
                 if lines:
                     context["body"] = f"{context['body']}\n\n{lines}".strip()
@@ -2861,7 +2921,7 @@ class Mind:
             if candidate.kind == "task":
                 # How the lessons matched is kept below beside the uses it describes, never on its own (a reflector).
                 context.pop("lesson_match", None)
-                lesson_lines, lesson_ids = await self._task_lessons(candidate)
+                lesson_lines, lesson_ids = ([], []) if research_plan.replica(context) else await self._task_lessons(candidate)
                 if lesson_ids:
                     from .lessons import TASK_HEADING
                     context["body"] = (f"{context['body']}\n\n{TASK_HEADING}\n"
@@ -2901,20 +2961,11 @@ class Mind:
             rationale=candidate.rationale, recipient=candidate.recipient, context=context,
             priority=candidate.priority, expires_at=expires_at, due_at=_utc(candidate.due_at), ask_code=code,
             invalidates_if=candidate.invalidates_if, success_check=candidate.success_check,
-            hermes_kind="none", source_type=candidate.source_type, source_id=candidate.source_id, created_at=now)
+            hermes_kind="none", source_type=candidate.source_type, source_id=candidate.source_id, created_at=now,
+            parent_goal_id=candidate.parent_goal_id, lesson_ids=context.get("lesson_ids"),
+            dedup_base=candidate.dedup_base or None, cost_tokens=int(candidate.cost_tokens or 0))
         if created != "created":
             return None
-        extra: Dict[str, Any] = {}
-        if context.get("lesson_ids"):
-            extra["lesson_ids"] = list(context["lesson_ids"])
-        if candidate.parent_goal_id:
-            extra["parent_goal_id"] = candidate.parent_goal_id
-        if candidate.dedup_base:
-            extra["dedup_base"] = candidate.dedup_base
-        if candidate.cost_tokens:
-            extra["cost_tokens"] = int(candidate.cost_tokens)
-        if extra:
-            self.store.update(row.id, **extra)
         updated = self._apply_decision(row, verdict, now, reconsidered=False, code=code)
         if verdict.grant and verdict.decision == "act" and to_contact and reached >= self.policy.bulk_recipients:
             self.authority.record_grant_use(verdict.grant, Effect(
@@ -2943,7 +2994,7 @@ class Mind:
         if not self.lessons.enabled:
             return [], []
         if not candidate.lesson_ids:
-            return await self._lessons_for(candidate)
+            return ([], []) if candidate.lessons_checked else await self._lessons_for(candidate)
         try:
             chosen = [lesson for lesson in (self.lessons.get(ident) for ident in candidate.lesson_ids)
                       if lesson is not None and lesson.status in {"active", "candidate"}]
@@ -3103,6 +3154,15 @@ class Mind:
         digest that is never delivered hands it back to pending (``_reconcile_digested``), so it is never lost."""
         o = outreach_functions
         context = row.context if isinstance(row.context, dict) else {}
+        if context.get("plan_kind") == research_plan.KIND:
+            # Only the parent can nominate a conclusion. Earlier steps are working notes.
+            return
+        plan = context.get("plan")
+        if row.kind == "goal" and research_plan.sequential(plan):
+            final = self._research_conclusion(row)
+            if final:
+                self._mark_finding(final.id, "pending", now)
+            return
         if (outcome == "done" and row.type in SHARED_FINDINGS and str(row.result or "").strip()
                 and not context.get("reflector")):
             self._mark_finding(row.id, "pending", now)
@@ -3974,18 +4034,19 @@ class Mind:
                 continue
             context = row.context if isinstance(row.context, dict) else {}
             # The worker reads the strategy-switch note as it stands at dispatch (PL/body.py sends the body verbatim).
-            note = self.feelings.note_for(str(context.get("topic") or context.get("concern") or row.description))
             body = context.get("body") or row.description
-            if isinstance(context.get("idea"), dict):
+            if isinstance(context.get("idea"), dict) or row.type == "project_execution":
                 # An idea the mind started is written from its sealed payload, and only while its sources are current.
                 body = self.ideas.brief(row)
                 if body is None:
                     continue
-            if note and note not in body:
-                body = body + "\n\n" + note
-            for note in self.learned.at(now).notes(row):
-                if note not in body:
+            if row.type != "project_execution" and not research_plan.replica(context):
+                note = self.feelings.note_for(str(context.get("topic") or context.get("concern") or row.description))
+                if note and note not in body:
                     body = body + "\n\n" + note
+                for note in self.learned.at(now).notes(row):
+                    if note not in body:
+                        body = body + "\n\n" + note
             runtime, retries = self.policy.budgets.for_task(row.type)
             payloads.append({
                 "id": row.id, "kind": row.kind, "type": row.type, "drive": row.drive,
@@ -6591,6 +6652,7 @@ class Mind:
             "deliberation": {"available": self.deliberation.available, "calls_this_tick": self.deliberation.calls_this_tick,
                              "calls_total": self.deliberation.calls_total, "tokens_total": self.deliberation.tokens_total,
                              "last_error": self.deliberation.last_error},
+            **({"capability_trials": self.trials.status()} if trials.enabled() else {}),
             "ideas": {"last_refresh": self.ideas.meta().get("last_refresh")},
             "composition": {"available": self.composer.available, "calls_total": self.composer.calls_total,
                             "tokens_total": self.composer.tokens_total, "last_error": self.composer.last_error},

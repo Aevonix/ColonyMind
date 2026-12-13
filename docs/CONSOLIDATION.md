@@ -31,6 +31,12 @@ The forced tick reports the night as `incomplete` when it ended with errors, rat
 reporting `done`. Failures increment `mind_incomplete.<task>` in the owner view of
 `GET /v1/mind/status`; the audit retains the stage counts and errors.
 
+A lesson review requires both `verdicts` and `ops` arrays of records. A page rewrite requires a
+`lines` array of records. Explicit empty arrays are valid decisions, including removing the prior
+nightly page lines. Missing arrays, wrong types and non-record elements leave the packet or page
+due for a later night and report an incomplete stage. This adds no request in the current run.
+The usual item checks still decide which lessons, verdicts and page lines are supported.
+
 ## What runs, in order
 
 After settling claims, every enabled stage runs unless the budget or whole-night deadline stops
@@ -96,6 +102,32 @@ night, and a night that enters every stage restores the plain order for the foll
    `lessons_admitted`, `lessons_superseded`, `lessons_retired`, `lessons_activated`,
    `lesson_uses_scored`, `lesson_ops_rejected`, `skills_written`, `skills_removed`. Every step is
    idempotent, so a night cut short admits each lesson once when it runs again.
+
+A withdrawn turn ends the earlier portion of the session in a lesson packet. Only the contiguous
+turns following the most recent withdrawal within the eight-turn window can qualify. This keeps a
+later owner message from being taken as a verdict on an unrelated earlier reply. The reviewer
+rechecks the packet's owner sources after the primary response and once more after verdict
+vetting and novelty checks. A withdrawal at either check discards the response before lesson
+admission, scoring and work projection and leaves the watermark intact for a later night
+(`lesson_packets_withdrawn`). Earlier diagnostic records and any existing hand reversal hook
+during vetting are separate. The checks do not lock the ledger over inference or guarantee
+atomicity with subsequent writes. The normal lineage and work projection checks still apply.
+
+The first packet takes the newest qualifying sessions. After successful review, the scan retains
+up to one week of packet capacity (42 unexamined sessions) in `lessons.pending_sessions` as
+hashes of the latest source identity and revision, with one time bound. Fresh sessions alternate
+with deferred ones, fresh first. Earlier deferrals keep priority over new overflow. Six sessions
+and eight turns per session remain the limits. A new head supersedes a deferral. Review rebuilds
+each session from current owner sources and rechecks deferred heads as a batch after model waits.
+On a change it leaves the packet pending (`lesson_packets_superseded`). Missing heads and
+withdrawn turns never supply old message bodies from the queue. An invalid answer or budget
+refusal leaves both markers in place. The scan still uses occurrence time for new activity, so
+a late backdated import behind the watermark does not create new work.
+
+`lesson_sessions_deferred` counts retained session references, including sessions that may prove
+ineligible when examined. `lesson_sessions_overflow` counts references beyond 42. Sustained
+overload can still miss evidence. Sessions omitted before this change cannot be reconstructed
+from the old watermark.
 
 In the plain order, **work** follows lessons (`mind.faculties.work_records`): up to 16 schema-validated
 3-8-word titles in one budgeted call, plus exact links from the lessons stage's

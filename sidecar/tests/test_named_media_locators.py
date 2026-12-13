@@ -169,6 +169,37 @@ async def test_name_on_sibling_message_does_not_bind_its_image(tmp_path, calibra
     assert not (await search(ledger, calibrated)).selected
 
 
+def test_unlinked_messages_skip_checkpoint_scan(tmp_path, monkeypatch):
+    from colonymind.turns import idempotency
+    ledger = TurnIdempotencyLedger(tmp_path/'source.db')
+    text = {'role': 'user', 'content': TEXT}
+    data = 'data:image/png;base64,' + base64.b64encode(original()).decode()
+    ledger.record_source('mixed', contact_id='person', session_id='original', messages=[
+        text, {'role': 'user', 'content': [{'type': 'text', 'text': TEXT},
+            {'type': 'image_url', 'image_url': {'url': data}}]}])
+    ledger.record_source('plain', contact_id='person', session_id='original', messages=[text])
+    with ledger._connect() as conn:
+        linked = conn.execute("SELECT message_hash FROM source_media_links WHERE turn_id='mixed'").fetchone()[0]
+    plain = idempotency.source_message_hash('original', text)
+    original_hash = idempotency.source_message_hash
+    calls = []
+
+    def counted(*args):
+        calls.append(1)
+        return original_hash(*args)
+
+    monkeypatch.setattr(idempotency, 'source_message_hash', counted)
+    store = SourceMedia(ledger)
+    hits = [{'turn_id': turn, 'source_message_hash': digest} for turn, digest in (
+        ('mixed', plain), ('plain', linked), ('plain', plain), ('mixed', ['bad']))]
+    scope = dict(contact_id='person', session_id='original')
+    assert not store.named_locators(QUERY, hits, **scope)
+    assert not calls
+    hits.append({'turn_id': 'mixed', 'source_message_hash': linked})
+    locator, = store.named_locators(QUERY, hits, **scope)
+    assert calls and locator['source_message_hash'] == linked
+
+
 @pytest.mark.asyncio
 async def test_quoted_speech_is_not_an_attachment_name(tmp_path, calibrated):
     ledger = TurnIdempotencyLedger(tmp_path/'source.db')

@@ -67,6 +67,24 @@ class SetError(ValueError):
 
 # -- the statistics ---------------------------------------------------------------------------------------------------
 
+def paired_control_gains(control_losses: np.ndarray, loss: np.ndarray) -> np.ndarray:
+    """Return one gain per held-out example across the shuffled controls.
+
+    Pair each control with the candidate before averaging over seeds. A
+    candidate identical to every shuffle then ties exactly, even when the
+    floating-point average of repeated losses would differ from one loss.
+    """
+    if (loss.ndim != 1 or control_losses.ndim != 2 or not len(control_losses)
+            or control_losses.shape[1] != len(loss)):
+        raise ValueError("expected one control loss per seed and example")
+    return (control_losses - loss).mean(axis=0)
+
+
+def mean_gain_lower(delta: np.ndarray) -> float:
+    """One-sided 95 percent lower bound on the mean of paired loss gains."""
+    return float(delta.mean() - Z95 * delta.std(ddof=1) / math.sqrt(len(delta)))
+
+
 def rule_of_three(n: int) -> float:
     """The one-sided 95% upper bound on a rate when ``n`` trials showed no event (about ``3 / n``)."""
     if n <= 0:

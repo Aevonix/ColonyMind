@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
+from . import goal_continuity, project_execution, research_plan, research_replication, research_review
 from .answers import EXPLICIT, PATHS as ANSWER_PATHS
 from .rank import CHECK_IN_TYPES, OUTREACH_ANSWER, OUTREACH_TOPIC, OUTREACH_TYPES
 
@@ -343,7 +344,7 @@ class Outcomes:
     def record(self, intention_id: str, *, status: str, outcome: str | None = None, final: bool | None = None,
                hermes_ref: str | None = None, summary: str = "", error: str | None = None,
                verified: str | None = None, result: Any = None, run: Any = None,
-               by: str = "body", implicit_verdict: bool = True,
+               by: str = "body", implicit_verdict: bool = True, block_kind: str | None = None,
                details: Mapping[str, Any] | None = None, guard: Any = None) -> Optional[StoredInitiative]:
         """Apply one body report. Idempotent: a terminal row is left as it is. ``details`` join the settling
         history row (the owner's answer that settled an ask: its path and reader, ``Mind.read_answer``).
@@ -378,8 +379,14 @@ class Outcomes:
             updates["hermes_ref"] = hermes_ref
             updates["hermes_kind"] = row.hermes_kind if row.hermes_kind not in {None, "none"} else \
                 ("message" if row.kind == "message" else "kanban")
+        if row.hermes_ref and project_execution.protected(row):
+            if updates and by == "body" and row.outcome not in TERMINAL_OUTCOMES:
+                logger.warning("ignored mismatched project receipt for %s", row.id)
+                return row
+            updates.clear()
         if row.outcome in TERMINAL_OUTCOMES:
-            if updates:
+            # Once an independent check has used a worker receipt, a replay cannot replace it.
+            if updates and not (row.context or {}).get(research_replication.ROLE):
                 self.store.update(intention_id, **updates)
             return self.store.get(intention_id)
         if by == "body" and not handed_to_body(row):
@@ -406,6 +413,23 @@ class Outcomes:
             reason = _reason(summary, error)
             if reason:
                 updates.update(verified="hermes_failure", failed_reason=reason[:2000])
+            if row.type == project_execution.TYPE:
+                # Advisory only. A subsequent report replaces the hint, even when untyped.
+                metadata = dict(row.result_metadata or {})
+                previous = metadata.get(project_execution.TYPE, {})
+                if isinstance(previous, dict) and "input_request" in previous:
+                    metadata.pop(project_execution.TYPE)
+                    updates["result_metadata"] = metadata
+                if (by == "body" and status == outcome == "blocked" and final is True
+                        and block_kind == "needs_input" and not error and not verified and result is None
+                        and isinstance(run, dict) and run.get("status") == run.get("outcome") == "blocked"
+                        and type(run.get("id")) is int and run["id"] > 0
+                        and isinstance(run.get("ended_at"), str) and run["ended_at"].strip()
+                        and row.status == "dispatched" and row.hermes_kind == "kanban"
+                        and row.hermes_ref and row.hermes_ref == hermes_ref
+                        and isinstance(summary, str) and summary.strip() and len(summary) <= 4000):
+                    metadata[project_execution.TYPE] = project_execution.input_marker(row, summary)
+                    updates["result_metadata"] = metadata
             updated = self.store.update(intention_id, outcome="blocked", result=summary or error or row.result,
                                         **updates)
             if callable(self.on_blocked) and updated is not None:
@@ -424,6 +448,39 @@ class Outcomes:
         now = self.clock()
         check_result = evaluate_check(row.success_check, commitments=self.commitments, followups=self.followups,
                                       summary=summary, result=result) if row.success_check else None
+        context = row.context if isinstance(row.context, dict) else {}
+        review = None
+        worker_summary = summary
+        project_check = None
+        if row.type == project_execution.TYPE:
+            project_check = {"assessment": "incomplete"}
+            if outcome == "done":
+                project_check = project_execution.review(getattr(self.store, "_ideas", None), row, summary,
+                                                        updates.get("hermes_ref", row.hermes_ref), now)
+                summary, result = f"Private project deliverable: {project_check['assessment']}", None
+            check_result = project_check["assessment"] == "supported"
+        elif row.parent_goal_id and context.get("plan_kind") == research_plan.KIND:
+            parsed = research_review.read(summary, result, context=context)
+            assessment = "incomplete"
+            if outcome == "done":
+                previous = [step for step in self.store.goal_steps(row.parent_goal_id) if step.id != row.id]
+                receipt = updates.get("hermes_ref", row.hermes_ref)
+                # A previously dispatched check can return after a correction to a predecessor.
+                if research_plan.replica(context) and not goal_continuity.supported(
+                        self.store, self.store.get(row.parent_goal_id)):
+                    assessment = "prerequisite_lost"
+                else:
+                    assessment = research_review.assessment(row, parsed, previous, receipt)
+            review = {"assessment": assessment, "gap": bool(parsed.gap)}
+            check_result = assessment in {"source_supplied", "report_only", research_replication.CORROBORATED}
+            if check_result and context.get(research_replication.ROLE) == research_replication.PRIMARY:
+                # Outreach reads the text. Show only the fields that the check actually compared.
+                summary = (f"finding: {parsed.finding}\nevidence: {parsed.evidence}\n"
+                           f"gap: {parsed.gap or 'none'}")
+        elif (row.kind == "goal" and by == "mind" and outcome in {"done", "expired"}
+              and research_plan.sequential(context.get("plan"))):
+            review = research_review.checkpoint(context["plan"], self.store.goal_steps(row.id))
+            summary = f"{summary}. {research_review.review_line(review)}"
         # The success check decides (docs/MIND.md, Verification). The owner's word stands whatever the check
         # says, and a check the mind ran itself (a goal closed over its finished steps) is the check that passed.
         # Any other report of done whose check did not pass settles as failed under ``CHECK_NOT_PASSED``.
@@ -451,6 +508,13 @@ class Outcomes:
         status = {"done": "done", "failed": "failed", "expired": "expired", "denied": "cancelled",
                   "cancelled": "cancelled", "uncertain": "uncertain"}[outcome]
         metadata = dict(row.result_metadata or {})
+        if project_check:
+            metadata[project_execution.TYPE] = project_check
+        if review is not None:
+            metadata["research_review"] = review
+            if (context.get(research_replication.ROLE) == research_replication.PRIMARY
+                    and worker_summary and worker_summary != summary):
+                metadata["worker_summary"] = worker_summary
         if result is not None:
             metadata["result"] = result   # the structured report; a parent goal's check reads it too
         if check_result is not None:
@@ -504,7 +568,21 @@ class Outcomes:
         if self.autobiography is not None and updated is not None and lineage is not None:
             self.autobiography.record(updated.id, f"outcome_{outcome}", self._narrate(updated, check_result),
                                       outcome=outcome, verified=verifier, lineage=lineage)
-            if outcome == "done" and updated.type in FINDING_TYPES and str(summary or "").strip():
+            if review and review.get("replication") == research_replication.CORROBORATED and outcome == "done":
+                # Keep a pointer rather than indexing the claim forever. A later correction may invalidate it.
+                primary, check = review["accepted"][-2:]
+                topic = self._topic(updated)
+                self.autobiography.record(updated.id, "finding",
+                                          f"At closure two reports agreed on {topic}. Check current findings "
+                                          f"{primary} and {check} for corrections before relying on them.",
+                                          topic=topic, verified=verifier, audience="owner")
+            elif updated.type in FINDING_TYPES and review is not None:
+                # Persist structured-only findings too. The source is the worker, not an independent judge.
+                entry = research_review.accepted(updated)
+                if entry and not context.get(research_replication.ROLE):
+                    self.autobiography.record(updated.id, "finding", entry.memory(self._topic(updated)),
+                                              topic=self._topic(updated), verified=verifier, audience="owner")
+            elif outcome == "done" and updated.type in FINDING_TYPES and str(summary or "").strip():
                 self.autobiography.record(updated.id, "finding", self._finding(updated, summary),
                                           topic=self._topic(updated), verified=verifier,
                                           audience=self.finding_audience(updated))
@@ -665,9 +743,15 @@ class Outcomes:
         text = f"My {what} '{Autobiography.name(row)}' ended {row.outcome}"
         if row.hermes_ref:
             text += f" ({row.hermes_ref})"
-        if row.result:
+        review = (row.result_metadata or {}).get("research_review")
+        if review and "assessment" in review:
+            # A rejected or unsupported finding stays in its audit row. Never echo it into recall.
+            text += f". Report assessment: {review['assessment']}"
+        elif row.result:
             text += f": {str(row.result)[:300]}"
-        if check_result is True:
+        if review and check_result is True:
+            text += ". The check covered report structure only."
+        elif check_result is True:
             text += ". The check confirmed it."
         elif check_result is False:
             text += ". The check found it not achieved."

@@ -249,7 +249,7 @@ async def test_standing_host_use_retire_task_and_meaning_path(unit, monkeypatch)
     use = next(r for r in rows if r.type == 'lesson_use')
     assert use.context['turn_id'] == 'turn-1' and use.context['match'] == 'standing'
     assert use.context['standing']['level'] == 1 and 'arm' not in use.context
-    monkeypatch.setattr(unit.fx.mind.lessons, '_related', lambda lessons, work: [(1, l) for l in lessons])
+    monkeypatch.setattr(unit.fx.mind.lessons, '_related', lambda lessons, work, *, slots: [(1, l) for l in lessons])
     for i in range(3):
         unit.fx.mind.lessons.admit({'signature': f'topic:other-{i}', 'kind': 'strategy', 'title': f'Title {i}',
             'when_to_use': 'a task', 'content': f'Other instruction {i}'}, verified='owner', origin='night',

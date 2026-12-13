@@ -504,7 +504,7 @@ class LLMRouter:
                 if isinstance(exc, _IncompleteFunctionResponse):
                     incomplete = exc
                 if answered is not None:
-                    _add_usage(spent, answered.usage)
+                    model_usage.add_function_usage(spent, answered.usage)
                 outcome = ('timeout' if attempt_timeout.expired() else
                            'incomplete' if isinstance(exc, _IncompleteFunctionResponse) else 'error')
                 reason = ('RequestBudgetExceeded' if attempt_timeout.expired() else
@@ -792,16 +792,6 @@ def _require_function_output(response, tools):
         response.content = final_text(response)
     except ValueError as exc:
         raise _IncompleteFunctionResponse(str(exc), response) from exc
-
-
-def _add_usage(total, usage):
-    """Add one attempt's reported counts into ``total`` (counts only; a count it did not report adds nothing)."""
-    if not isinstance(usage, dict):
-        return
-    for key in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
-        count = usage.get(key)
-        if type(count) is int and count > 0:
-            total[key] = total.get(key, 0) + count
 
 
 def _context_window_error(exc):

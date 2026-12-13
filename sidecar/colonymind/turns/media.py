@@ -618,12 +618,17 @@ class SourceMedia:
         with closing(self.ledger._connect()) as conn:
             for hit in hits:
                 identifier, message_hash = hit.get('turn_id'), hit.get('source_message_hash')
-                if not identifier or not message_hash:
+                if not identifier or not message_hash or not isinstance(message_hash, str):
                     continue
+                # A checkpoint can span hundreds of messages. Probe the link
+                # primary key before loading and hashing it for every hit.
+                # A match still needs the full message and live link checks below.
                 source = conn.execute('''SELECT * FROM turn_sources WHERE turn_id=? AND contact_id=?
                     AND (scope='person' OR session_id=?) AND NOT EXISTS
-                    (SELECT 1 FROM source_attribution_invalidations i WHERE i.source_id=turn_id)''',
-                    (identifier, contact_id, session_id)).fetchone()
+                    (SELECT 1 FROM source_attribution_invalidations i WHERE i.source_id=turn_id)
+                    AND EXISTS (SELECT 1 FROM source_media_links l
+                        WHERE l.turn_id=turn_sources.turn_id AND l.message_hash=?)''',
+                    (identifier, contact_id, session_id, message_hash)).fetchone()
                 if source is None:
                     continue
                 messages = json.loads(source['messages_json'])

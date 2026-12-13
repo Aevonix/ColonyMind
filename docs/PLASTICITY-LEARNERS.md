@@ -1,5 +1,16 @@
 # Plasticity learners
 
+## Comparing forecasts with shuffled labels
+
+Action success, salience and the two reply timing learners compare candidate
+loss with several time-shuffled controls. For each held-out example they
+subtract the candidate loss from each control loss, then average those
+differences across seeds. The one-sided 95 percent lower bound uses the
+examples as its observations. It must be positive to pass specificity.
+Identical predictions yield an exact tie even when averaging repeated
+floating-point losses would round up. The checks for improvement over the
+anchor and retention against the previous model still apply.
+
 ## Service health (`service_health`)
 
 The CPU service-health learner reads the instance's `usage.db` every five minutes. For each client and endpoint
@@ -295,7 +306,10 @@ its weights on rollback or rebuild. `open_ended` comes from the candidate or
 its recorded concern; legacy rows missing the flag use false (builder assumption).
 
 The `verified_outcome` teacher labels a `mind:*` task as 1 only for `done`
-verified by `owner` or `check`. It labels 0 only for `failed`, `blocked` or
+verified by `owner` or `check`. A current `wrong` or `not_useful` verdict
+withholds success from a completed task on the next read. The original
+completion and any already recorded live comparison remain intact.
+The teacher labels 0 only for `failed`, `blocked` or
 `expired` verified by `owner`, `check` or `hermes_failure`. Other outcomes and
 verifiers supply no label; a worker's unverified completion summary teaches
 nothing. A verified blocked outcome without a timestamp becomes available when

@@ -39,6 +39,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
+from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
 from .rank import OUTREACH_ANSWER, OUTREACH_TYPES, TASK_OUTCOME
@@ -631,7 +632,8 @@ class Authority:
     # -- budgets -------------------------------------------------------------------
 
     def budget_check(self, *, kind: str, recipient: str | None, type: str = "",
-                     now: datetime | None = None, cooldown_hours: float | None = None) -> Optional[str]:
+                     now: datetime | None = None, cooldown_hours: float | None = None,
+                     _deferred_goal: StoredInitiative | None = None) -> Optional[str]:
         """The reason an act must wait, or None when the budgets allow it (7.6).
 
         ``cooldown_hours`` is a message's own per-contact cooldown (a check-in's
@@ -649,9 +651,16 @@ class Authority:
                 return f"budget: {budgets.tasks_per_hour} tasks per hour reached"
             if kind == "goal":
                 # A goal owns no Hermes object (its steps are tasks); only the goal count is budgeted.
-                open_goals = len(self.store.intentions(status=["approved", "asked", "proposed"], kind=["goal"],
-                                                       limit=1000))
-                if open_goals >= budgets.open_goals:
+                # Read one beyond capacity so a lowered cap cannot look full only because of truncation.
+                goals = self.store.intentions(status=["approved", "asked", "proposed"], kind=["goal"],
+                                              limit=max(1, budgets.open_goals + 1))
+                if _deferred_goal is not None:
+                    # A deferred goal already occupies one slot. Reuse only that same, unchanged proposal.
+                    if (_deferred_goal.status != "proposed" or _deferred_goal.decision != "defer"
+                            or _deferred_goal not in goals):
+                        return "budget: deferred goal changed"
+                occupied = len(goals) - int(_deferred_goal is not None)
+                if occupied >= budgets.open_goals:
                     return f"budget: {budgets.open_goals} open goals reached"
                 return None
             # A blocked task waits on someone in Hermes and runs nothing: it holds no slot.
@@ -818,9 +827,16 @@ class Authority:
 
     # -- the decision ----------------------------------------------------------------
 
+    @staticmethod
+    def deferred_text(row: StoredInitiative) -> str:
+        """The original reconsideration text, including the stored task body."""
+        context = row.context if isinstance(row.context, dict) else {}
+        return f"{row.description}\n{context.get('text') or context.get('body') or ''}"
+
     def decide(self, *, kind: str, recipient: str | None, text: str, type: str = "",
                may_contact: str = "ask", toolsets: Iterable[str] = (), tools: Iterable[str] = (),
-               now: datetime | None = None, cooldown_hours: float | None = None, reached: int = 0) -> Verdict:
+               now: datetime | None = None, cooldown_hours: float | None = None, reached: int = 0,
+               _deferred_goal: StoredInitiative | None = None) -> Verdict:
         """act | ask | drop | defer for one intention, with the reason (7.2-7.6).
 
         The floor is not read from ``text``: an executor task is floor-class (the owner's yes to it is what lets its
@@ -849,7 +865,19 @@ class Authority:
                                              executors=self.policy.executors))
         denied = self.policy.denied(text, tools)
         breaker = self.breaker_state(cls, now) if cls != "floor" else {"tripped": False}
-        budget = self.budget_check(kind=kind, recipient=recipient, type=type, now=now, cooldown_hours=cooldown_hours)
+        if _deferred_goal is not None:
+            if (not isinstance(_deferred_goal, StoredInitiative) or kind != "goal" or _deferred_goal.kind != kind
+                    or _deferred_goal.type != type or _deferred_goal.entity_id != recipient
+                    or self.deferred_text(_deferred_goal) != text):
+                raise ValueError("the deferred goal must match the decision")
+            # A goal stores the proposal in description. Check it separately so an anchored denial
+            # of the old text or body still applies, even on records carrying more than one field.
+            context = _deferred_goal.context if isinstance(_deferred_goal.context, dict) else {}
+            for key in ("description", "body"):
+                if not denied and context.get(key):
+                    denied = self.policy.denied(f"{_deferred_goal.description}\n{context[key]}")
+        budget = self.budget_check(kind=kind, recipient=recipient, type=type, now=now, cooldown_hours=cooldown_hours,
+                                   _deferred_goal=_deferred_goal)
         decision = decide_table(level=self.level, cls="internal" if allow is not None else cls,
                                 may_contact=may_contact, floor=matched is not None,
                                 deny=denied is not None, budget_exhausted=budget is not None,

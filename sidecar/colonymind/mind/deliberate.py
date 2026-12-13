@@ -38,6 +38,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.usage import charged_tokens
 
+from . import research_plan
 from .affect import plan_hash
 from .concerns import Concern
 from .drives import task_body
@@ -152,6 +153,8 @@ def build_prompt(concern: Concern, candidate: Candidate, *, open_goals: int, may
         lines.append(f"Open agent-owned goals: {open_goals}. You may propose a goal only if the concern "
                      "warrants work over several days with a checkable end. Work that needs more than one run "
                      f"is a goal of at most {max_tasks} steps, one run each: list them in steps.")
+        if candidate.type == "research" and candidate.drive == "curiosity" and max_tasks > 1:
+            lines.append(research_plan.guidance(max_tasks))
     else:
         lines.append("Do not propose a goal; the goal budget is full. If the work needs more than one run, "
                      "the body is its first run only.")
@@ -272,6 +275,8 @@ def apply_proposal(candidate: Candidate, concern: Concern, proposal: Dict[str, A
             "success_check": goal_check,
             "horizon_days": max(1, min(max_days, int(horizon) if isinstance(horizon, int) else max_days)),
             "tasks": tasks,
+            **research_plan.for_goal(candidate, proposal, tasks, goal_check, max_tasks=max_tasks,
+                                     may_adopt=may_adopt_goal),
         }
     else:
         candidate.kind = "task"
@@ -293,18 +298,30 @@ def switch(candidate: Candidate, failing: Any, tried: Iterable[Any] = ()) -> Can
     return candidate
 
 
+def request_context(candidate: Candidate, *, failing=None, recurring=False, retry=False):
+    """Opt into the configured planner for first-pass research only."""
+    from colonymind.config import env_choice
+    context = {"task": TASK}
+    if (candidate.type == "research" and candidate.drive == "curiosity" and not candidate.parent_goal_id
+            and failing is None and not recurring and not retry and
+            env_choice("COLONYMIND_RESEARCH_ROLE", ("planning", "reasoning"), "reasoning") == "planning"):
+        context["function_role"] = "planning"
+    return context
+
+
 class Deliberation:
     """One tool-less call per tick; BDI reconsideration only on a matching event."""
 
     def __init__(self, router: Any = None, *, clock: Callable[[], datetime] | None = None,
                  max_calls_per_tick: int = MAX_CALLS_PER_TICK, tokens_allowed: Callable[[], bool] | None = None,
-                 enabled: bool = True, budgets: Any = None) -> None:
+                 enabled: bool = True, budgets: Any = None, methods=None) -> None:
         self.router = router
         self.clock = clock or (lambda: now_utc())
         self.max_calls_per_tick = max(0, int(max_calls_per_tick))
         self.tokens_allowed = tokens_allowed or (lambda: True)
         self.enabled = enabled
         self.budgets = budgets
+        self.methods = methods
         self.calls_this_tick = 0
         self.calls_total = 0
         self.tokens_total = 0
@@ -348,8 +365,12 @@ class Deliberation:
         self.calls_total += 1
         prompt = build_prompt(concern, candidate, open_goals=open_goals, may_adopt_goal=may_adopt_goal,
                               lessons=lessons, steps_done=steps_done, failing=failing, budgets=self.budgets)
+        request = request_context(candidate, failing=failing, recurring=recurring,
+                                  retry=bool(concern.thoughts_spent or concern.detail.get("last_note")))
+        use = self.methods.reserve() if self.methods and request.get("function_role") == "planning" else None
+        system = SYSTEM + ("\nWorking method: " + use.guidance if use else "")
         try:
-            deadline = self.router.function_deadline_seconds(context={"task": TASK}) \
+            deadline = self.router.function_deadline_seconds(context=request) \
                 if hasattr(self.router, "function_deadline_seconds") else DEFAULT_DEADLINE
             if (isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline)
                     or not 0 < deadline):
@@ -357,14 +378,18 @@ class Deliberation:
             # One request, not one attempt: with router fallback on, an unusable first completion
             # would go to the next binding and the per-tick cap would count two requests as one.
             response = await asyncio.wait_for(self.router.complete(
-                messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-                context={"task": TASK, "allow_fallback": False, "max_output_tokens": 700,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                context={**request, "allow_fallback": False, "max_output_tokens": 700,
                          "response_schema": ASK_RESPONSE_SCHEMA if failing is not None else RESPONSE_SCHEMA,
                          "workload": "background"}),
                 deadline + 5)
         except asyncio.CancelledError:
+            if use:
+                self.methods.accept(use, None, None)
             raise
         except Exception as error:
+            if use:
+                self.methods.accept(use, None, None)
             self.last_error = type(error).__name__
             logger.warning("deliberation call failed (%s); template used", type(error).__name__)
             # A call no attempt completed still used what its endpoints reported: the tick charges it.
@@ -377,12 +402,19 @@ class Deliberation:
             self.tokens_total += tokens
             candidate.cost_tokens = tokens  # type: ignore[attr-defined]
         proposal = parse_proposal(_text(response), ask=failing is not None)
+        if use:
+            if self.methods.accept(use, response, proposal):
+                candidate.extra = {**(candidate.extra or {}), "planning_pilot": use.pilot}
+            else:
+                self.last_error = "method_reverted"
+                return switch(template(candidate, concern, failing), failing, tried)
         if proposal is None:
             self.last_error = "unparsable"
             return switch(template(candidate, concern, failing), failing, tried)
         self.last_error = None
-        return switch(apply_proposal(candidate, concern, proposal, budgets=self.budgets, failing=failing,
-                                     may_adopt_goal=may_adopt_goal, recurring=recurring), failing, tried)
+        shaped = apply_proposal(candidate, concern, proposal, budgets=self.budgets, failing=failing,
+                                may_adopt_goal=may_adopt_goal, recurring=recurring)
+        return switch(shaped, failing, tried)
 
     # -- reconsideration (BDI) -----------------------------------------------------------
 

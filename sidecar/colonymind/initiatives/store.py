@@ -276,6 +276,12 @@ class InitiativeStore:
             ('owner_goal','owner_subgoal','owner_goal_progress')""")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_initiatives_kind ON initiatives(kind, status)")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_initiatives_mind_source
+            ON initiatives(source_type, source_id) WHERE kind IS NOT NULL AND source_id IS NOT NULL""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_initiatives_goal_steps
+            ON initiatives(parent_goal_id, created_at) WHERE kind='task'""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_initiatives_lessons ON initiatives(created_at DESC)
+            WHERE kind IS NOT NULL AND lesson_ids IS NOT NULL AND lesson_ids NOT IN ('', '[]')""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_initiatives_ask_code ON initiatives(ask_code)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_initiatives_hermes_ref ON initiatives(hermes_ref)")
 
@@ -513,7 +519,7 @@ class InitiativeStore:
 
         return self.get(initiative_id), "created"
 
-    def ideas_page(self, limit: int, cursor: Optional[str] = None):
+    def ideas_page(self, limit: int, cursor: Optional[str] = None, *, owner_projects=False):
         """Positive eligibility: only the tick's source-validated owner offers.
 
         Cursors bind an offset to the current ordered catalog. Changes refuse
@@ -521,6 +527,9 @@ class InitiativeStore:
         """
         engine = getattr(self, "_ideas", None)
         rows = engine.catalog() if engine else []
+        if engine and owner_projects:
+            from colonymind.mind import project_cards
+            rows = project_cards.recent(engine) + rows
         fingerprint = hashlib.sha256(json.dumps([r.id for r in rows]).encode()).hexdigest()[:24]
         offset = 0
         if cursor is not None:
@@ -593,6 +602,51 @@ class InitiativeStore:
         if row:
             return StoredInitiative.from_row(dict(row))
         return None
+
+    def covered_commitments(self, ids: set[str]) -> set[str]:
+        """Commitments with a previous intention or outreach, even beyond the recent page.
+
+        A prior reminder suppresses optional discovery. It never closes the source
+        or prevents the duty drive acting on a rescheduled obligation.
+        """
+        if not ids:
+            return set()
+        marks = ",".join("?" for _ in ids)
+        rows = self._db.execute(f"""
+            SELECT source_type, source_id FROM generic_initiatives WHERE kind IS NOT NULL
+             AND source_type='commitment' AND source_id IN ({marks})
+             UNION ALL
+            SELECT source_type, source_id FROM generic_initiatives WHERE kind IS NOT NULL
+             AND source_type='outreach' AND source_id IN ({marks})""",
+            (*ids, *(f"commitment:{ident}" for ident in ids)))
+        return {ident if kind == "commitment" else ident.removeprefix("commitment:") for kind, ident in rows}
+
+    def issued_idea_actions(self, owner: str) -> set[str]:
+        """Include each constituent of a joint action. A dismissal still counts."""
+        rows = self._db.execute("""
+            SELECT json_extract(context, '$.idea.action_key'),
+                   CASE WHEN json_type(context, '$.idea.covered_actions')='array'
+                        THEN json_extract(context, '$.idea.covered_actions') END
+              FROM generic_initiatives
+             WHERE type='grounded_offer' AND entity_id=? AND status != 'expired'
+                   AND json_valid(context)""", (owner,))
+        keys = set()
+        for key, aliases in rows:
+            if isinstance(key, str):
+                keys.add(key)
+            if aliases:
+                keys.update(alias for alias in json.loads(aliases) if isinstance(alias, str))
+        return keys
+
+    def existing_keys(self, keys: set[str]) -> set[str]:
+        """Look up one bounded concern window without materializing task bodies."""
+        if not keys:
+            return set()
+        placeholders = ",".join("?" for _ in keys)
+        rows = self._db.execute(
+            f"SELECT dedup_key FROM generic_initiatives WHERE dedup_key IN ({placeholders})",
+            tuple(keys))
+        return {row[0] for row in rows}
 
     def get_by_dedup_key(self, dedup_key: str) -> Optional[StoredInitiative]:
         """Get initiative by dedup key."""
@@ -980,6 +1034,10 @@ class InitiativeStore:
         source_type: Optional[str] = None,
         source_id: Optional[str] = None,
         created_at: Optional[datetime] = None,
+        parent_goal_id: Optional[str] = None,
+        lesson_ids: Optional[List[str]] = None,
+        dedup_base: Optional[str] = None,
+        cost_tokens: int = 0,
     ) -> Tuple[StoredInitiative, str]:
         """Save an intention; ``dedup_key`` makes a repeat return the existing row.
 
@@ -1000,8 +1058,8 @@ class InitiativeStore:
                 id, dedup_key, type, description, priority, rationale, entity_id,
                 source_type, source_id, created_by, status, expires_at, context, created_at,
                 kind, cls, decision, decision_reason, drive, ask_code, invalidates_if,
-                success_check, hermes_kind, due_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                success_check, hermes_kind, due_at, parent_goal_id, lesson_ids, dedup_base, cost_tokens
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 intention_id, dedup_key, type, title, max(0.0, min(1.0, float(priority))),
@@ -1011,6 +1069,7 @@ class InitiativeStore:
                 kind, cls, decision, decision_reason, drive, ask_code, invalidates_if,
                 json.dumps(success_check) if success_check is not None else None,
                 hermes_kind, due_at.isoformat() if due_at else None,
+                parent_goal_id, json.dumps(lesson_ids) if lesson_ids else None, dedup_base, cost_tokens,
             ],
         )
         # A piece of the agent's own work opens its recorder line here; the first history row keeps the line id.
@@ -1157,6 +1216,12 @@ class InitiativeStore:
         except sqlite3.IntegrityError:
             self._db.rollback()
             return False
+
+    def goal_steps(self, goal_id: str) -> List[StoredInitiative]:
+        """Read one goal's full history, even after other tasks displace it from recent work."""
+        rows = self._db.execute("""SELECT * FROM generic_initiatives
+            WHERE parent_goal_id=? AND kind='task' ORDER BY created_at""", (goal_id,))
+        return [StoredInitiative.from_row(dict(row)) for row in rows]
 
     def intentions(
         self,
