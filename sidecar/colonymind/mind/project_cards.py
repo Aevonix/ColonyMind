@@ -1,6 +1,8 @@
 """Opt-in owner reads of reviewed project drafts and typed input waits on the existing Ideas surface."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 
 from colonymind.config import env_bool
@@ -92,6 +94,21 @@ def recent(ideas):
     return result
 
 
+def _read_only_project(identity: str, state: str, evidence) -> dict:
+    """An owner-only projection identity. Neither digest is an authorization token.
+
+    Recompute from the same verified inputs on list and detail reads. Consumers
+    discard old detail when the projection changes, even at the same card ID.
+    """
+    def fingerprint(value):
+        encoded = json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        return hashlib.sha256(encoded.encode()).hexdigest()
+
+    reference = fingerprint(["project", identity])
+    revision = fingerprint([reference, state, evidence])
+    return {"reference": reference, "revision": revision, "state": state, "actions": []}
+
+
 def project(ideas, row, *, detail):
     """Material requires joint review. A wait carries only its original evidence and fixed guidance."""
     if not _eligible(ideas, row):
@@ -103,6 +120,7 @@ def project(ideas, row, *, detail):
         if not waiting:
             return card if detail else None
         project, kind, item, target, quote = waiting
+        card["project"] = _read_only_project(row.id, "needs_input", waiting)
         card.pop("result", None)
         card["items"] = []
         card["content"] = {"title": "Input needed · " + card["content"]["title"],
@@ -117,6 +135,7 @@ def project(ideas, row, *, detail):
             card["items"] = [{"id": "original", "selectable": False, "isSelected": True,
                               "content": {"title": f"{project} · Original commitment {target}", "summary": quote}}]
         return card
+    card["project"] = _read_only_project(row.id, "ready_for_review", parts)
     card["content"] = {"title": card["content"]["title"], "summary": "Two reviewed private drafts are ready to read."}
     if not detail:
         card.pop("result", None)

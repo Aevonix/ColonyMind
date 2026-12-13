@@ -309,6 +309,15 @@ comes from the ordinary private packet after the current source,
 receipt and joint review checks. These drafts are provisional. A reviewer
 can miss a mistake.
 
+List and detail can carry a read-only `project` object. Its opaque
+`reference` is stable for the record. The `revision` tracks the verified
+evidence and state. Both are lowercase SHA-256 digests. The state is
+`needs_input` or `ready_for_review` and `actions` is empty. Discard previously
+opened detail when the listing changes revision, changes type or withdraws
+the record. A partial page cannot establish withdrawal. Keep older responses
+without this object neutral. The card's build status describes preparation of
+the card and cannot establish that the underlying project is complete.
+
 The latest six eligible results precede ordinary proposals, within the
 existing six-card page size. Selection checks up to eighteen projects
 from the last five hundred completed stages and stops at each plan's

@@ -45,6 +45,8 @@ async def test_actionable_detail_withdrawn_on_stock_completion(fx, monkeypatch, 
         assert not row["items"] and source["description"] not in str(row) and receipt not in str(row)
         assert not (await client.get(cards.BASE + "/ideas")).json()["sections"] and not fx.mind.ideas.catalog()
         card = (await client.get(detail)).json()["card"]
+        assert card["project"] == row["project"]
+        assert card["project"]["state"] == "needs_input" and card["project"]["actions"] == []
         assert "result" not in card and not card["sharing"]
         item, = card["items"]
         assert not item["selectable"] and item["content"]["summary"] == source["description"]

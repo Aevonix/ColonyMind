@@ -55,6 +55,9 @@ async def test_only_owner_detail_contains_the_reviewed_pair_after_restart(fx, mo
         assert not fx.mind.ideas.catalog()
         assert not (await client.get(BASE + "/ideas")).json()["sections"]
         value = (await client.get(detail)).json()["card"]
+        assert "project" not in before
+        assert value["project"] == entry["project"]
+        assert entry["project"]["state"] == "ready_for_review" and entry["project"]["actions"] == []
         assert before["result"] == value["result"] and not value["sharing"]
         items = value["items"]
         assert all(not x["selectable"] and x["isSelected"] for x in items)
@@ -102,3 +105,15 @@ async def test_no_new_exposure(fx, monkeypatch, issue):
             assert detail.status_code == (404 if issue == "withdrawn" else 200)
             if issue != "withdrawn":
                 assert "registration entry" not in str(detail.json()["card"]["items"])
+
+def test_projection_revision_is_bound_to_the_owner_evidence():
+    from colonymind.mind.project_cards import _read_only_project
+
+    draft = _read_only_project("record", "needs_input", ["first"])
+    revised = _read_only_project("record", "needs_input", ["second"])
+    changed = _read_only_project("record", "ready_for_review", ["first"])
+    other = _read_only_project("other", "needs_input", ["first"])
+    assert draft["reference"] == changed["reference"] == revised["reference"]
+    assert other["reference"] != draft["reference"]
+    assert len({d["revision"] for d in (draft, revised, changed, other)}) == 4
+    assert len(draft["revision"]) == 64 and "first" not in str(draft)
