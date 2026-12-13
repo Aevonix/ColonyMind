@@ -130,6 +130,12 @@ async def test_revision_supersedes_old_result_and_explicit_accept_keeps_evidence
         hand=p["hand_id"], reason="Useful for revised goal", for_version=2), "accept")
     assert accepted["state"] == "done"
     assert (await c.get_hand(p["hand_id"]))["evidence"]["level"] == "E0"
+    # Refreshing the result-ready projection must not reopen a decision.
+    await c._ready(p["task_id"])
+    await c.store.db.commit()
+    with pytest.raises(HTTPException, match="acceptance_guard"):
+        await c.accept(p["task_id"], wire.AcceptRequest(
+            hand=p["hand_id"], reason="Same evidence", for_version=2), "second-accept")
 
 
 async def test_second_writer_waits_third_refused(c):
@@ -446,3 +452,60 @@ async def test_scoped_digest_omits_other_sessions_including_counts(c):
         digest = await c.digest(wire.DigestRequest(session=session, session_only=scoped))
         assert [row["hand_id"] for row in digest["items"]] == [hand["hand_id"]]
         assert digest.get("scope_session") == (session if scoped else None)
+
+
+async def test_independent_reviewers_commit_one_acceptance_per_intent(c):
+    p = await running(c)
+    tid = p["task_id"]
+    await finish(c, p)
+    peer = controller.Controller(c.store.path, config=c.config, clock=c.clock)
+    await peer.connect()
+    requests = [wire.AcceptRequest(reason=key, for_version=1) for key in ("first", "second")]
+    try:
+        responses = await asyncio.gather(
+            c.accept(tid, requests[0], "first"),
+            peer.accept(tid, requests[1], "second"),
+            return_exceptions=True,
+        )
+    finally:
+        await peer.close()
+    winner, = [index for index, row in enumerate(responses) if isinstance(row, dict)]
+    loser = responses[1 - winner]
+    assert isinstance(loser, HTTPException)
+    assert (loser.status_code, loser.detail) == (409, "acceptance_guard")
+    assert responses[winner]["status"] == "done"
+    await c.close()
+    await c.connect()
+    original = requests[winner]
+    assert await c.accept(tid, original, original.reason) == responses[winner]
+    with pytest.raises(HTTPException, match="acceptance_guard"):
+        await c.accept(tid, original, "third")
+    judgments = await c.all("SELECT * FROM events WHERE type='accepted_judgment'")
+    assert [event["payload"]["reason"] for event in judgments] == [original.reason]
+
+    # The next intent has its own owner decision, even on the same task.
+    await c.revise(tid, wire.ReviseRequest(goal="Update the comparison"), "revision")
+    current = await running(c, "next", continues=tid)
+    await finish(c, current, version=2)
+    result = await c.accept(tid, wire.AcceptRequest(reason="Updated", for_version=2), "updated")
+    assert result["status"] == "done"
+    assert len(await c.all("SELECT * FROM events WHERE type='accepted_judgment'")) == 2
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+async def test_completed_worker_can_still_receive_one_owner_decision(c, reviewed):
+    p = await running(c)
+    tid = p["task_id"]
+    await finish(c, p)
+    # A worker may meet its evidence threshold before the first owner judgment.
+    await c.update("tasks", "id", tid, state="done", closed_at=c.now())
+    await c._ready(tid, accepted=True)
+    await c.store.db.commit()
+    assert await c.task_status(tid) == "review"
+    if reviewed:
+        oid = (await c.get_task(tid))["obligation_id"]
+        await c.review(oid, turn_ref="read", successful=True, key="read")
+    request = wire.AcceptRequest(reason="Verified", for_version=1)
+    assert (await c.accept(tid, request, "owner"))["status"] == "done"
+    with pytest.raises(HTTPException, match="acceptance_guard"):
+        await c.accept(tid, request, "another")

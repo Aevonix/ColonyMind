@@ -849,6 +849,16 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
             if (not hand or hand["task_id"] != tid or task["state"] == "cancelled"
                     or hand["state"] not in {"done", "below_minimum", "superseded"} or not hand["evidence"]):
                 conflict("acceptance_guard")
+            # write() already replayed any matching request. A second device
+            # can submit a different key for the same judgment. Check the
+            # accepted intent, not the task state (workers can auto-complete)
+            # or evidence version (explicit review can reuse an older hand).
+            if await self.one(
+                "SELECT 1 FROM hands h JOIN events e ON e.hand_id=h.id "
+                "WHERE h.task_id=? AND e.type='accepted_judgment' "
+                "AND json_extract(e.payload, '$.for_version')=? LIMIT 1", (tid, version)
+            ):
+                conflict("acceptance_guard")
             await self.log(hand["id"], "accepted_judgment", {"reason": body.reason, "for_version": version,
                                                            "evidence": hand["evidence"]["level"]})
             await self.update("tasks", "id", tid, state="done", closed_at=self.now())
