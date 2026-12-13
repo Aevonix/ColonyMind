@@ -208,6 +208,8 @@ work or new private plans. Installing them does not reclassify a backlog.
   as `[project: Orchid]` can inherit the heading. Distinct explicit IDs
   keep otherwise identical tasks separate. Ambiguity, quoted requests,
   group turns and unsupported descriptions do not supply a link.
+  When the extracted task already names the project, the original message
+  must independently support both that project and the task wording.
 * With project sequences and `COLONYMIND_PROJECT_PARALLEL=1`, independent
   parts can use `next_private: checklist S1 + test_plan S2`. Each part
   needs its own approval and execution slot. Both must finish before the

@@ -1022,7 +1022,8 @@ def record_items(items: List[Dict[str, Any]], *, person_id: str, commitment_stor
                 metadata["reschedule"] = {"from": None, "by": "conversation", "note": note, "hold": "first_mention"}
             if capture:
                 ordinary = not converted and str(stated.get("kind") or "") not in ASSISTANT_KINDS
-                project_capture.bind(metadata, description, project if ordinary else None, person_id)
+                project_capture.bind(metadata, description, project if ordinary else None, person_id,
+                                     source=owner_text if direct and ordinary else None)
         again = None if confirmed or metadata is None else _restated(
             [row for row in listed if row.get("id") not in {*updated, *resolved}], description,
             item.get("due_at"), metadata)

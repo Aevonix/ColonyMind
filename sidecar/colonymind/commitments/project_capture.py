@@ -180,18 +180,62 @@ def scope(text: str | None, *, multiple: bool = False) -> Scope | None:
     return Scope(project, tuple(tasks), tuple(reminders))
 
 
-def bind(metadata: dict, description: str, current: Scope | None, owner: str):
+def _corroborates(text: str, description: str, project: str) -> bool:
+    """Keep a name already on the task when the same owner clause supports it.
+
+    Description and source must agree independently about both the project and
+    the task. This path cannot infer a missing project. Only the narrower Scope
+    path may supply one. Neither path changes the parties or any task wording.
+    """
+    if (not text or len(text) > 2048 or refs.key(text) != project
+            or _UNCERTAIN.search(text.casefold().rstrip("?")) or _strip(text.casefold(), project) is None):
+        return False
+    body = _strip(description.casefold(), project)
+    if not body:
+        return False
+    terms = _words(re.sub(r"^\s*remind them to\s+", "", body)).split()
+    if len(terms) < 2:
+        return False
+    # A project heading or modifier may span a line wrap. Never join an
+    # unrelated sentence, quotation or second named project into the evidence.
+    for clause in re.split(r"(?<=[.!?;])\s+", text.strip()):
+        part = clause.casefold()
+        if refs.key(part) != project:
+            continue
+        if not (refs.LABEL.search(part) or refs.REPO.search(part)):
+            marker = refs.names().get(project)
+            if not marker:
+                continue
+            match = marker.search(part)
+            left = part[:match.start()].strip()
+            right = part[match.end():].strip()
+            heading = not left and right.startswith((":", ",", "-", "—", "–"))
+            if not heading and not re.search(r"\b(?:for|on|in|the)$", left):
+                continue
+        words = " " + _words(_strip(part, project) or "") + " "
+        if " " + " ".join(terms) + " " in words:
+            return True
+    return False
+
+
+def bind(metadata: dict, description: str, current: Scope | None, owner: str, *, source: str | None = None):
     """Only trusted capture supplies metadata.project_id, never model output."""
     metadata.pop("project_id", None)
-    owner_reminder = (metadata.get("kind") == "reminder" and not metadata.get("counterpart")
-                      and party(metadata.get("obligor"), owner_names=[owner]) in (None, "owner"))
-    if (current and metadata.get("kind") in (None, "reminder", "answer")
-            and not any(metadata.get(k) for k in ("recipient", "grant", "content", "reschedule"))
-            and all(party(metadata.get(k), owner_names=[owner]) in (None, "owner", "assistant")
-                    for k in ("obligor", "counterpart"))
+    legacy = refs.key(description)
+    if legacy:
+        # Block uncorroborated fallback for stale, group and unrelated turns.
+        metadata["project_id"] = None
+    if (metadata.get("kind") not in (None, "reminder", "answer")
+            or any(metadata.get(k) for k in ("recipient", "grant", "content", "reschedule"))):
+        return
+    obligor, other = (party(metadata.get(k), owner_names=[owner]) for k in ("obligor", "counterpart"))
+    if obligor not in (None, "owner", "assistant"):
+        return
+    if (source and legacy and other in (None, "owner", "assistant", legacy)
+            and _corroborates(source, description, legacy)):
+        metadata["project_id"] = legacy
+        return
+    owner_reminder = metadata.get("kind") == "reminder" and other is None and obligor in (None, "owner")
+    if (current and other in (None, "owner", "assistant")
             and current.matches(description, owner_reminder=owner_reminder)):
         metadata["project_id"] = current.project
-    elif refs.key(description):
-        # Discovery already treats a null ID as an explicit abstention. Keep
-        # model-invented or quoted project names out of its legacy text fallback.
-        metadata["project_id"] = None

@@ -243,3 +243,31 @@ def test_time_normalization_cannot_supply_an_unrelated_task(text):
     fields = {"kind": "reminder", "obligor": "owner"}
     project_capture.bind(fields, "Remind them to check the Orchid room capacity", project_capture.scope(text), OWNER)
     assert fields["project_id"] is None
+
+
+@pytest.mark.parametrize("source,task", [
+    ("By noon, please collate the Orchid event receipts", "Collate the Orchid event receipts"),
+    ("Orchid — is it possible to map the storage units?", "Map the Orchid storage units"),
+    ("For Orchid we'll scan the roster and collate data sets.", "Collate data sets for Orchid"),
+    ("Please check the invoice references in https://github.com/org/port/pull/12",
+     "Check invoice references in https://github.com/org/port"),
+])
+def test_keep_corroborated_names_without_inferring_scope(source, task):
+    fields = {}
+    project_capture.bind(fields, task, None, OWNER, source=source)
+    assert fields["project_id"] == ("org/port" if "https" in task else "orchid")
+
+
+@pytest.mark.parametrize("source", [
+    "We had a chat about Orchid. Print the guest list.",
+    "I will print the guest list with uncle Tony Orchid.",
+    "For project Orchid Spring, print the guest list.",
+    "Please don't print the Orchid guest list.",
+    "Please print the guest list for Park House and Orchid.",
+    "I'll print the Orchid price list.",
+    "Please print the guest list.",
+])
+def test_no_contact_substring_or_adjacent_sentence_corroborates_a_name(source):
+    fields = {}
+    project_capture.bind(fields, "Print the Orchid guest list", None, OWNER, source=source)
+    assert fields["project_id"] is None
