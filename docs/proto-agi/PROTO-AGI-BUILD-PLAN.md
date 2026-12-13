@@ -652,7 +652,7 @@ notes and `docs/MIND.md` describe the behaviour):
   worker's own report.
 - **The night** runs when `consolidation` or `lessons` is on; each stage checks its own flag, so
   each ablation stays one faculty.
-- **The lesson line** in an owner turn is its own `colonymind-lessons` section (at most 420
+- **The lesson line** in an owner turn is its own `colonymind-lessons` section (at most 840
   characters), like the stances; the Mind section takes no query.
 - **The reflector's budget** is the ordinary task budgets and the weekly per-signature re-arm; no
   new budget key. Only a failure-class investigation is a reflector; a corrections investigation

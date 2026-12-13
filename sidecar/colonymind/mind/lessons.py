@@ -65,6 +65,8 @@ LIFECYCLE = ("activated", "superseded", "retired")
 EVENTS = ("admitted", *LIFECYCLE, "witnessed", "cooled", "revived")
 COLD_DAYS = 60
 TURN_LESSONS, TASK_LESSONS, LINE_CHARS, SECTION_CHARS = 1, 2, 300, 420
+# A single recalled rule needs space for applicability, exceptions and provenance.
+TURN_SECTION_CHARS = 840
 STANDING_LESSONS = 2
 # The heading of a task body's lessons: each line names its source (``Lesson.source``), since not every lesson is a
 # verified result (an instruction the operator relayed is the operator's word).
@@ -338,9 +340,9 @@ class Lesson:
                         "look there before answering.")
         tail.append("Apply it only when the request matches; the owner's word in this conversation comes first.")
         closing_text = " " + " ".join(tail)
-        room = SECTION_CHARS - len(head) - len(closing_text)
+        room = TURN_SECTION_CHARS - len(head) - len(closing_text)
         content = self.content if len(self.content) <= room else self.content[: max(0, room - 1)].rstrip() + "…"
-        return (head + content + closing_text)[:SECTION_CHARS]
+        return (head + content + closing_text)[:TURN_SECTION_CHARS]
 
     def standing_section(self, level: int, example_text: str = "") -> str:
         """A standing instruction, with provenance and an optional live contrast."""
@@ -1993,7 +1995,7 @@ class Lessons:
 
 
 __all__ = ["CURRENT", "EXTERNAL_CHECKS", "NOTE_CHARS", "OWNER_CLASS", "RELAYED", "RELAYED_CLASS", "REFLECTOR_FORMAT", "REFLECTOR_OPS", "LESSON_SCHEMA", "LESSON_SYSTEM", "LESSON_TASK", "WATERMARK", "KINDS", "LINE_CHARS", "Lesson", "Lessons", "MIN_SHARED", "RELEVANCE",
-           "RETIRE_RATE", "RETIRE_USES", "SECTION_CHARS", "STATUSES", "TALLY_WINDOW", "TASK_HEADING",
+           "RETIRE_RATE", "RETIRE_USES", "SECTION_CHARS", "TURN_SECTION_CHARS", "STATUSES", "TALLY_WINDOW", "TASK_HEADING",
            "TASK_LESSONS",
            "TURN_LESSONS", "VERIFYING_SOURCES", "lesson_id", "lesson_ids_of", "relevance", "relevant",
            "served_key", "task_signature", "terms", "topic_key"]

@@ -960,11 +960,14 @@ erases it together with its evidence.
   among the latest 64 lesson-bearing intentions within 90 days. A correction
   replaces a previous win on the next read. The similarity floor still applies.
   The selected lesson appears in a `colonymind-lessons` context section ("What you learned",
-  at most 420 characters), which says where it came from and that the owner's
+  at most 840 characters), which says where it came from and that the owner's
   word in the conversation comes first, and logs one `lesson_use` note for that
   owner message (keyed by a digest of its words, `match: meaning`). The
   complete passage must survive assembly in its own section for this credit.
-  Each standing instruction is checked separately. Internal work may receive
+  The larger allowance is for later conditions in a selected rule. The host still
+  fits all sections to the same turn budget. A tight fit may shorten lower-ranked
+  context or the lesson itself. A task line still has 300 characters and each
+  standing instruction has 420. Each is checked separately. Internal work may receive
   private instructions without generating an owner feedback event.
   A guest, a kanban worker's run (its body carries its own lessons), a
   recipient packet, the mind switched off or the faculty off gets none.

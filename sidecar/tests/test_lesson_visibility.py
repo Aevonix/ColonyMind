@@ -154,3 +154,33 @@ def test_two_ordinary_passages_in_one_section_are_checked_independently():
         sections = [SimpleNamespace(id=key, body=first + "\n[lesson B] Use the…")]
         writes = turn_budget.take_writes(sections)
     assert [args for _, _, args, _ in writes] == [(first,)]
+
+
+async def test_late_condition_reaches_only_a_full_owner_turn(served, embedder):
+    app, fx = served
+    exception = "For a gift return use the reference on the delivery slip."
+    advice = ("Confirm the dispatch location and the channel before adding the digits. " * 4) + exception
+    lesson = admit(fx, lineage=(), fields={**FIELDS, "content": advice})
+    await vectors_settled(fx.mind.lessons)
+    partial = await assemble(app, "small", 420)
+    assert exception not in partial.get("colonymind-lessons", "")
+    assert uses(fx) == []
+    full = (await assemble(app, "ordinary"))["colonymind-lessons"]
+    assert full == lesson.section() and advice in full and 420 < len(full) <= 840
+    assert full.endswith("the owner's word in this conversation comes first.")
+    assert uses(fx) == [("ordinary", lesson.id)]
+    assert len(lesson.line()) <= 300
+    assert len(lesson.standing_section(2, "example " * 80)) <= 420
+
+
+def test_recalled_rule_preserves_its_source_and_priority_under_pressure():
+    from colonymind.mind.lessons import Lesson
+
+    lesson = Lesson("L-aabbccddee", "topic:codes", "strategy", "Label", "w" * 200, "x" * 400,
+                    verified="owner")
+    assert lesson.content in lesson.section() and len(lesson.section()) <= 840
+    lesson.correction = "retrieval"
+    lesson.retrieval_source = "order archive " + "z" * 90
+    text = lesson.section()
+    assert len(text) <= 840 and lesson.retrieval_source in text and "…" in text
+    assert text.endswith("the owner's word in this conversation comes first.")
