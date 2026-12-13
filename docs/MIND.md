@@ -330,6 +330,10 @@ The design is in
    `result_field`, `commitment_resolved`), a task budget and a horizon. At
    most `budgets.open_goals` are open; a third proposal becomes one task, and so
    does a recurring topic's work then. By default a topic with an earlier goal stays a task.
+   A goal deferred at the hourly task limit already occupies one goal slot.
+   On retry, the scheduler matches the unchanged stored proposal and counts
+   that slot once, even after a restart. Each retry still checks the current
+   permissions and budgets. A lower limit can keep the goal waiting.
    [Goal continuity](GOAL-CONTINUITY.md) can revisit a cited gap or inconclusive
    independent check in a separately authorized review.
    A bounded curiosity outline with unique short steps and a matching

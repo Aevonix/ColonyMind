@@ -1271,8 +1271,8 @@ class Mind:
             # The bulk floor is decided on every way a message is queued: its concern's reach counts here too.
             reached = self._row_reach(row, now)
             verdict = self.authority.decide(kind=row.kind or "task", recipient=row.entity_id,
-                                            text=f"{row.description}\n{context.get('text') or context.get('body') or ''}",
-                                            type=row.type, may_contact=may_contact,
+                                            text=self.authority.deferred_text(row), type=row.type, may_contact=may_contact,
+                                            _deferred_goal=row if row.kind == "goal" else None,
                                             toolsets=self.policy.worker_toolsets, now=now,
                                             cooldown_hours=context.get("cooldown_hours"), reached=reached)
             verdict = self._owner_word(verdict, type=row.type, ask_owner=bool(context.get("ask_owner")))
