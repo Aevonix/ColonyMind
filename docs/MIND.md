@@ -122,7 +122,7 @@ The design is in
    the same six-word rule and `cadence_minutes`. Only the owner's own turn
    records one, and it never carries a grant: permission stays the contact's
    `may_contact`.
-2. **Tick.** Every 60 s the sidecar runs the timers (ask expiry, deferred
+2. **Tick.** After at most 60 s of idle time by default, the sidecar runs the timers (ask expiry, deferred
    intentions, expectation resolution, retention, the nightly backup, and,
    with the mind on or off, the nightly vector compaction of
    [EMBEDDING-GENERATIONS.md](EMBEDDING-GENERATIONS.md)), then
@@ -416,6 +416,32 @@ or ask and never raises priority or changes authority; lower rank can still
 put discretionary work below the ranker's threshold. Verified outcomes label the
 dispatch's live comparison; a measured regression automatically rolls the
 revision back. With no learner loaded, ranking and dispatch bodies are unchanged.
+
+## Deadline checks
+
+The first tick reconciles persisted open commitments. Subsequent ticks can
+start early at a requested warning, a deadline, the end of a recent warning's
+grace period or a work lease's expiry. A schedule edit through the running
+store re-arms its wait after commit. Other writers are picked up on the
+ordinary tick. The idle budget uses monotonic time. Deadlines use UTC.
+A busy tick finishes before the next one starts.
+
+The sweep checks the stored status and schedule again before marking an
+item overdue. It advances up to 500 such items per pass. When the usual
+500 open items fill the feed, a rotating page adds up to 128 more due items
+or requested warnings. A hold clears the due time. A past warning expires
+at the deadline. The duty drive and its original deduplication keys control
+which actions can form across restarts. A current work reservation defers
+a second worker. A reservation does not prove progress.
+
+An instance adapter can read `GET /v1/mind/deadlines` in an established
+direct owner session. The instance must have owner and management access
+and send the bound `X-ColonyMind-Session` header. The response holds up
+to ten overdue and ten upcoming commitments, UTC times and evidence for
+the matching schedule. `last_pull_at` is unknown until an observed pull.
+A settled reminder confirms the reminder alone. The status counters
+`deadline_wakes` and `last_deadline_lag_s` cover early ticks in this
+process. The lag measures the wait ending, before decision and delivery.
 
 ## Observations and senses
 

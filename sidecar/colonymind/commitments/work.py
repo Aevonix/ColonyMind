@@ -94,3 +94,36 @@ class CommitmentWork:
                 ','.join('?' for _ in ids) + ')', [contact_id, *ids]).fetchall()
         return {row['commitment_id']: self._view({'id': row['commitment_id'],
             'description': row['description'], 'status': row['status']}, row, self.clock()) for row in rows}
+
+
+def deadline_claims(store, ids, now):
+    """Read work receipts for already-visible commitments without bootstrapping tables.
+
+    A reservation can defer a second worker. Its observation is never proof
+    that the first worker is running or that the work succeeded.
+    """
+    from datetime import datetime, timezone
+
+    ids = list(dict.fromkeys(ids))
+    if not ids or not hasattr(store, "_connect"):
+        return {}
+    claims = {}
+    with store._read_lock(), closing(store._connect()) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='commitment_work'").fetchone():
+            return {}
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            query = ("SELECT commitment_id, state, last_observed_at, lease_until FROM commitment_work "
+                     "WHERE commitment_id IN (" + ",".join("?" for _ in batch) + ")")
+            for ident, state, observed, until in conn.execute(query, batch):
+                try:
+                    at = datetime.fromtimestamp(observed, timezone.utc)
+                    end = datetime.fromtimestamp(until, timezone.utc)
+                except (ValueError, TypeError, OverflowError, OSError):
+                    continue
+                if at > now or state not in {"held", "released"}:
+                    continue
+                if state == "held" and end <= now:
+                    state = "expired"
+                claims[ident] = (state, at, end)
+    return claims

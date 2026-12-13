@@ -43,6 +43,7 @@ from . import (ask_origin, audit, drives as drive_functions, gate as gate_functi
                reactions)
 from . import agenda, goal_continuity, research_plan, research_review, trials
 from .affect import SECTION_CHARS, Affect
+from .deadlines import Deadlines
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
     GRANTS_CHANGED, GRANTS_FINGERPRINT, LEVELS, LINEAGE, MAY_CONTACT, REACH, Effect, Grant, Policy, Verdict, ask_expiry,
@@ -439,6 +440,8 @@ class Mind:
         self._daily: Dict[str, str] = {}
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
+        self.deadlines = Deadlines(commitments)
+        self._eligible_deadlines: set[str] = set()
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
@@ -619,19 +622,22 @@ class Mind:
     # -- the loop -------------------------------------------------------------------------
 
     async def run(self) -> None:
+        unsubscribe = self.deadlines.listen(self.clock)
         self._running = True
         try:
             while not self._stop.is_set():
+                since = None
                 try:
-                    await self.tick()
+                    self.deadlines.begin()
+                    summary = await self.tick()
+                    if not summary.get("skipped"):
+                        since = self.last_tick_at
                 except Exception:
                     logger.exception("mind tick failed")
-                try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=self.interval)
-                except asyncio.TimeoutError:
-                    pass
+                await self.deadlines.wait(self._wake, self.interval, since, self.clock)
                 self._wake.clear()
         finally:
+            unsubscribe()
             self._running = False
 
     def start(self) -> asyncio.Task:
@@ -975,6 +981,8 @@ class Mind:
             warn_at = drive_functions.heads_up_at(record, due)
             if warn_at is None or warn_at > now:
                 return f"commitment {ident} no longer wants a heads-up now"
+        if row.type in {"commitment_reminder", "commitment_due_soon"} and row.due_at and row.due_at != due:
+            return f"commitment {ident} refers to a different deadline"
         if row.type in GRANTED_TYPES:
             granted = drive_functions.granted_message(record, owner_id=self.owner_id) if self.faculties["people"] else None
             if granted is None or granted[1] != row.entity_id:
@@ -1289,7 +1297,11 @@ class Mind:
             return 0
         flipped = 0
         try:
-            rows = self.commitments.list(status=["pending"], limit=500).get("commitments", [])
+            window = getattr(self.commitments, "deadline_window", None)
+            mark = getattr(self.commitments, "mark_overdue", None)
+            atomic = callable(window) and callable(mark)
+            rows = (window(now, pending_only=True, due_only=True) if atomic else
+                    self.commitments.list(status=["pending"], limit=500).get("commitments", []))
         except Exception as error:
             logger.warning("commitments unavailable (%s)", type(error).__name__)
             return 0
@@ -1297,8 +1309,11 @@ class Mind:
             due = _utc(row.get("due_at"))
             if due is not None and due <= now:
                 try:
-                    self.commitments.update(row["id"], status="overdue")
-                    flipped += 1
+                    if atomic:
+                        flipped += int(mark(row, now))
+                    else:  # Legacy store adapters lack conditional transitions.
+                        self.commitments.update(row["id"], status="overdue")
+                        flipped += 1
                 except Exception as error:
                     logger.debug("overdue flip skipped for %s (%s)", row.get("id"), type(error).__name__)
         return flipped
@@ -1359,7 +1374,8 @@ class Mind:
         """Everything the drives read, gathered once; every store is optional."""
         inputs = DriveInputs(now=now, owner_id=self.owner_id, worker_profile=WORKER_PROFILE,
                              people_on=self.faculties["people"])
-        inputs.commitments = await asyncio.to_thread(self._open_commitments)
+        inputs.commitments = await asyncio.to_thread(self._open_commitments, now)
+        self.deadlines.observed(inputs.commitments)
         if inputs.people_on:
             await self._resolve_recipients(inputs.commitments)
             await self._apply_cadences(inputs.commitments)
@@ -1376,6 +1392,8 @@ class Mind:
                 went_out = _utc(sent.completed_at) or _utc(sent.created_at)
                 if went_out is not None:
                     inputs.heads_ups[str(row["id"])] = went_out
+                    if due <= now < went_out + self.heads_up_grace:
+                        self.deadlines.defer(went_out + self.heads_up_grace)
         if self.followups is not None:
             try:
                 inputs.reply_waits = list(self.followups.due(now=now.timestamp(), limit=100))
@@ -1415,11 +1433,12 @@ class Mind:
         inputs.interests = [item for item in inputs.interests if slug(item["topic"]) not in quiet_interests]
         return inputs
 
-    def _open_commitments(self) -> List[Dict[str, Any]]:
+    def _open_commitments(self, now: datetime | None = None) -> List[Dict[str, Any]]:
         if self.commitments is None:
             return []
         try:
-            return list(self.commitments.list(status=["pending", "overdue"], limit=500).get("commitments", []))
+            rows = list(self.commitments.list(status=["pending", "overdue"], limit=500).get("commitments", []))
+            return self.deadlines.supplement(rows, now) if now is not None else rows
         except Exception as error:
             logger.warning("commitments unavailable (%s)", type(error).__name__)
             return []
@@ -2467,8 +2486,10 @@ class Mind:
         events: List[str] = []
         raised = 0
         results = drive_functions.run(inputs, self.drive_weights)
+        self._eligible_deadlines = set()
         for name, (level, candidates) in results.items():
             self.drive_levels[name] = level
+            self._eligible_deadlines.update(c.dedup_key for c in candidates if c.source_type == "commitment")
             for candidate in candidates:
                 concern, outcome = self.concerns.bump(
                     drive=name, kind=candidate.concern_kind, summary=candidate.concern or candidate.title,
@@ -2647,7 +2668,12 @@ class Mind:
             if concern.exhausted or not concern.detail.get("type"):
                 continue
             candidate = Candidate.from_detail(concern.detail)
+            # A saved concern may outlive its schedule, a hold or a warning window.
+            if (candidate.source_type == "commitment" and candidate.due_at
+                    and candidate.dedup_key not in self._eligible_deadlines):
+                continue
             pairs.append((concern, candidate))
+        pairs = await self.deadlines.unclaimed(pairs, now)
         pairs = agenda.unformed(pairs, self.store, self.concerns, now)
         by_key = {candidate.dedup_key: concern for concern, candidate in pairs}
         weights = self.effective_weights()
@@ -4031,6 +4057,8 @@ class Mind:
         payloads = []
         for row in sorted(rows, key=lambda item: item.created_at):
             if self._blocked(row):
+                continue
+            if row.type == "commitment_overdue" and self.deadlines.reserved(row.source_id, now):
                 continue
             context = row.context if isinstance(row.context, dict) else {}
             # The worker reads the strategy-switch note as it stands at dispatch (PL/body.py sends the body verbatim).
@@ -6634,6 +6662,8 @@ class Mind:
             "open_asks": len(asks),
             "dispatched": len(self.store.intentions(status=["dispatched"], limit=500)),
             "ticks": self.ticks,
+            "deadline_wakes": self.deadlines.wakes,
+            "last_deadline_lag_s": self.deadlines.last_lag_s,
             "last_tick": self.last_tick_at.isoformat() if self.last_tick_at else None,
             "last_pull": self.last_pull_at.isoformat() if self.last_pull_at else None,
             "body_stale": self.body_stale(now),

@@ -1462,13 +1462,22 @@ async def test_a_tick_with_slow_commitment_listings_does_not_hold_the_loop(fx, m
             time.sleep(.8)
         return listing(*args, **kwargs)
 
+    scan = fx.commitments.deadline_window
+
+    def slow_scan(*args, **kwargs):
+        if threading.get_ident() != loop_thread:
+            workers.append(("due", kwargs.get("pending_only"), kwargs.get("due_only")))
+            time.sleep(.8)
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(fx.commitments, "deadline_window", slow_scan)
     monkeypatch.setattr(fx.commitments, "list", slow)
     with caplog.at_level(logging.INFO, logger=loop_lag.__name__):
         async with loop_lag.loop_lag_lifespan():
             summary = await fx.mind.tick(force=True)
     assert summary["overdue_flipped"] == 1
     assert [(item["type"], item["decision"]) for item in summary["formed"]] == [("commitment_reminder", "act")]
-    assert {(("pending",), 500), (("pending", "overdue"), 500)} <= set(workers)
+    assert {("due", True, True), (("pending", "overdue"), 500)} <= set(workers)
     assert not [record for record in caplog.records if record.name == loop_lag.__name__
                 and record.levelno == logging.WARNING]
 

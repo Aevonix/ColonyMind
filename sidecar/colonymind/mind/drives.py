@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from colonymind.util.temporal import parse_utc_timestamp as _utc
 
+from colonymind.commitments.deadlines import heads_up_at
 from colonymind.commitments.extract import request_confirmed
 from colonymind.commitments.parties import ASSISTANT_KINDS, between_others, party
 from colonymind.contacts.comms import evaluate_outreach
@@ -122,27 +123,6 @@ def former_keys(candidate: Any) -> Tuple[str, ...]:
         return ()
     due = _utc(getattr(candidate, "due_at", None))
     return (schedule_key(candidate.source_id, "overdue", due),) if due is not None else ()
-
-
-def heads_up_at(row: Dict[str, Any], due: Optional[datetime] = None) -> Optional[datetime]:
-    """When the person asked to be warned about a commitment, or None.
-
-    The extractor records it as ``metadata.heads_up_at`` (ISO) or
-    ``metadata.lead_minutes`` (before the deadline); a row with no deadline
-    has no heads-up.
-    """
-    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-    due = due or _utc(row.get("due_at"))
-    if due is None:
-        return None
-    at = _utc(metadata.get("heads_up_at"))
-    if at is None and not isinstance(metadata.get("lead_minutes"), bool):
-        try:
-            lead = float(metadata.get("lead_minutes"))
-        except (TypeError, ValueError):
-            return None
-        at = due - timedelta(minutes=lead) if lead > 0 else None
-    return at if at is not None and at < due else None
 
 
 @dataclass

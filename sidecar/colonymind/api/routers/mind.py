@@ -51,6 +51,7 @@ text in docs/HERMES-ADAPTER.md):
                                   Only a credential granted the owner sees the owner's view: without the
                                   grant (development mode too) every read is a guest's, and ``viewer`` only
                                   narrows
+  GET  /deadlines                 open schedules and their evidence in a verified owner session
   GET  /narrative                 the self-narrative {enabled, text, sections, cites, updated_at} (empty
                                    until the mind exposes narrative())
   GET  /blocks                    the resident blocks: the fossil guard's records, the fossilised ids and the last
@@ -122,6 +123,7 @@ text in docs/HERMES-ADAPTER.md):
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import json
 import logging
@@ -477,6 +479,40 @@ def _state(viewer: Optional[str], request: Optional[Request]) -> Dict[str, Any]:
 @router.get("/state", tags=[PUBLIC])
 async def state(request: Request, viewer: Optional[str] = None) -> Dict[str, Any]:
     return _state(viewer, request)
+
+
+@router.get("/deadlines")
+async def deadlines(request: Request) -> JSONResponse:
+    """The instance adapter's owner-only deadline read. No selectors or delegated credentials."""
+    from colonymind.api.auth import KEY_PRINCIPAL, request_authority, speaks_for_owner
+    from colonymind.mind import deadline_view
+
+    authority = request_authority(request)
+    sessions = request.headers.getlist("X-ColonyMind-Session")
+    denied = HTTPException(403, detail={"code": "deadline_owner_required"})
+    if (not speaks_for_owner(request) or authority.principal_id != KEY_PRINCIPAL
+            or authority.credential_id != "api.key" or "manage" not in authority.access
+            or authority.scopes is not None or len(sessions) != 1 or not 1 <= len(sessions[0]) <= 512
+            or not sessions[0].isprintable() or sessions[0] != sessions[0].strip()
+            or request.scope.get("query_string")):
+        raise denied
+    async for chunk in request.stream():
+        if chunk:
+            raise denied
+    await refuse_hand_session(request)
+    mind = _require()
+    if not mind.owner_id or mind.owner_id != authority.viewer_person_id:
+        raise denied
+    try:
+        if not await asyncio.to_thread(deadline_view.owner_session, mind, sessions[0]):
+            raise denied
+        data = await asyncio.to_thread(deadline_view.snapshot, mind)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("deadline view unavailable (%s)", type(exc).__name__)
+        raise HTTPException(503, detail={"code": "deadline_view_unavailable"}) from None
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/status")

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import heapq
 import json
 import logging
 import sqlite3
@@ -11,8 +13,10 @@ import uuid
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
-from colonymind.util.temporal import now_utc
+from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from colonymind.util.temporal import now_utc, parse_utc
+
+from .deadlines import deadline_event, schedule_signature
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +270,35 @@ class CommitmentStore:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._lock = threading.Lock()
+        self._deadline_listeners: dict[object, Callable[[dict], None]] = {}
         self._init_db()
+
+    def subscribe_deadlines(self, callback: Callable[[dict], None]) -> Callable[[], None]:
+        """Listen for schedule changes committed through this store. Returns an unsubscribe function.
+
+        The callback receives a snapshot of the changed row, including terminal or
+        cleared deadlines. This is a hint to re-read the schedule, never authority to act.
+        It runs without the store lock on the writer's thread. Bridge to an async
+        loop with call_soon_threadsafe. A callback already in flight may finish.
+        """
+        token = object()
+        with self._lock:
+            self._deadline_listeners[token] = callback
+
+        def unsubscribe() -> None:
+            with self._lock:
+                self._deadline_listeners.pop(token, None)
+
+        return unsubscribe
+
+    def _notify_deadlines(self, row: dict) -> None:
+        with self._lock:
+            callbacks = tuple(self._deadline_listeners.values())
+        for callback in callbacks:
+            try:
+                callback(copy.deepcopy(row))
+            except Exception as error:
+                logger.warning("Deadline listener failed (%s)", type(error).__name__)
 
     def _read_lock(self):
         from contextlib import nullcontext
@@ -308,6 +340,8 @@ class CommitmentStore:
                         ON commitments(status);
                     CREATE INDEX IF NOT EXISTS idx_commitments_due
                         ON commitments(due_at) WHERE status = 'pending';
+                    CREATE INDEX IF NOT EXISTS idx_commitments_open_due
+                        ON commitments(status, due_at) WHERE due_at IS NOT NULL;
                     CREATE INDEX IF NOT EXISTS idx_commitments_person_status
                         ON commitments(person_id, status);
                 """)
@@ -477,7 +511,8 @@ class CommitmentStore:
         """A writer that acted on a listing must still be looking at that row.
 
         ``expect`` carries the description and canonical ``due_at`` the writer
-        listed, and optionally ``metadata``: the listed value of each metadata
+        listed, optionally an exact open ``status``, and optionally
+        ``metadata``: the listed value of each metadata
         key it names (None for a key the row did not have), each of which
         must still be the stored one. The row must also still be open.
         Checked inside the write transaction, so an edit or a resolution that
@@ -488,6 +523,7 @@ class CommitmentStore:
         if expect is None:
             return
         if (current["status"] not in OPEN_STATUSES
+                or ("status" in expect and current["status"] != expect["status"])
                 or current["description"] != expect.get("description")
                 or current["due_at"] != expect.get("due_at")
                 or not _metadata_still(current["metadata"], expect.get("metadata"))):
@@ -611,9 +647,12 @@ class CommitmentStore:
                 row = conn.execute(
                     "SELECT * FROM commitments WHERE id = ?", (commitment_id,)
                 ).fetchone()
-                return self._row_to_dict(row)
+                result = self._row_to_dict(row)
             finally:
                 conn.close()
+        if due_at:
+            self._notify_deadlines(result)
+        return result
 
     def get(self, commitment_id: str) -> Optional[Dict[str, Any]]:
         """Get a single commitment by ID. Returns None if not found."""
@@ -870,6 +909,8 @@ class CommitmentStore:
             finally:
                 conn.close()
         # Outside the lock: a listener may read the store.
+        if cancelled_siblings or schedule_signature(self._row_to_dict(current)) != schedule_signature(result):
+            self._notify_deadlines(result)
         self._emit_sibling_cancellations(cancelled_siblings)
         return result
 
@@ -914,6 +955,92 @@ class CommitmentStore:
     # ------------------------------------------------------------------
     # Query helpers
     # ------------------------------------------------------------------
+
+    def deadline_window(
+        self, now: datetime, *, limit: int = 500, offset: int = 0, exclude_ids: Iterable[str] = (),
+        pending_only: bool = False, due_only: bool = False,
+    ) -> list[dict]:
+        """Open deadlines reached, plus requested warnings ready before their deadline.
+
+        Sort by event time, then higher priority, then ID. Apply visibility,
+        eligibility and exclusions before paging so newer undated rows, forgotten
+        sources and already handled items cannot fill the page.
+        """
+        items = self._deadline_page(now, "due" if due_only else "ready", limit, offset,
+                                    pending_only=pending_only, exclude_ids=exclude_ids)
+        return [item[-1] for item in items]
+
+    def upcoming_deadlines(self, now: datetime, *, limit: int = 10, offset: int = 0) -> list[dict]:
+        """Open future deadlines by due time, including those already in their warning window."""
+        return [item[-1] for item in self._deadline_page(now, "upcoming", limit, offset)]
+
+    def next_deadline(self, now: datetime) -> Optional[datetime]:
+        """Earliest strictly future warning or deadline in UTC. No repeated wake for past events."""
+        items = self._deadline_page(now, "next", 1, 0)
+        return items[0][0] if items else None
+
+    def _deadline_page(
+        self, now: datetime, view: str, limit: int, offset: int, *,
+        pending_only: bool = False, exclude_ids: Iterable[str] = (),
+    ) -> list[tuple[datetime, int, str, dict]]:
+        if limit <= 0:
+            return []
+        offset = max(0, offset)
+        now = parse_utc(now).astimezone(timezone.utc)
+        excluded = frozenset(exclude_ids)
+        sql = ("SELECT * FROM commitments WHERE due_at IS NOT NULL "
+               "AND status IN ('pending','overdue')")
+        if pending_only:
+            sql += " AND status = 'pending'"
+
+        # Every writer normalizes due_at to canonical UTC. Use the dated index
+        # for the bounds that do not require inspecting warning metadata.
+        params = ()
+        if view in ("next", "upcoming"):
+            sql += " AND due_at > ?"
+            params = (now.isoformat(),)
+        elif view == "due":
+            sql += " AND due_at <= ?"
+            params = (now.isoformat(),)
+
+        def events(conn):
+            for row in conn.execute(sql, params):
+                if row["id"] in excluded:
+                    continue
+                item = self._row_to_dict(row)
+                if row["metadata"] and not isinstance(item["metadata"], dict):
+                    continue  # A malformed source cannot be checked safely.
+                event = deadline_event(item, now, view)
+                if event is not None and self._visible(row):
+                    yield event, -row["priority"], row["id"], item
+
+        def read():
+            with self._read_lock():
+                conn = self._connect()
+                try:
+                    # Warning times are independent of due order. Keep only the requested page prefix.
+                    return heapq.nsmallest(offset + limit, events(conn))[offset:]
+                finally:
+                    conn.close()
+
+        return self._fenced_read(read, empty=[])
+
+    def mark_overdue(self, row: dict, now: datetime) -> bool:
+        """Flip one listed, due, still-pending schedule exactly once, even across concurrent sweeps."""
+        if row.get("status") != "pending" or not row.get("id") or not row.get("due_at"):
+            return False
+        if deadline_event(row, parse_utc(now).astimezone(timezone.utc), "due") is None:
+            return False
+        expect = {key: row.get(key) for key in ("status", "description", "due_at")}
+        metadata = row.get("metadata") or {}
+        sources = {name: metadata.get(name) for name in ("source_turn", "source_turn_id")}
+        if any(sources.values()) and self.get(row["id"]) is None:
+            return False  # The source was withdrawn since the sweep.
+        expect["metadata"] = sources
+        try:
+            return self.update(row["id"], status="overdue", expect=expect) is not None
+        except CommitmentConflict:
+            return False
 
     def get_overdue(self) -> List[Dict[str, Any]]:
         """Get open commitments (pending OR already flipped to overdue) whose
@@ -1249,6 +1376,8 @@ class CommitmentStore:
                 conn.close()
 
         if transitioned and row is not None:
+            if row.get("due_at") or cancelled_siblings:
+                self._notify_deadlines(row)
             try:
                 from colonymind.events.broadcaster import emit
                 emit(f"commitment.{status}", {
