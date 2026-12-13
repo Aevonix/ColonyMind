@@ -718,7 +718,14 @@ class Ideas:
             sources = bounded
             fingerprint = digest([(s["key"], s["revision"]) for s in sources])
             if sources and self.mind.router is not None:
-                from . import project_ideas
+                from colonymind.config import env_bool
+                from . import project_connection, project_ideas
+
+                if batch is not None and batch.project and env_bool("COLONYMIND_PROJECT_CONNECTION"):
+                    if not await project_connection.should_plan(sources, complete):
+                        return published
+                    if not self.mind.enabled:
+                        return published
                 route = project_ideas.synthesis_context(batch)
                 deadline = self.mind.router.function_deadline_seconds(context=route) \
                     if hasattr(self.mind.router, "function_deadline_seconds") else None

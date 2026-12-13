@@ -126,6 +126,14 @@ If a preferred planning binding is configured, only its answers receive
 the supplied anchor. Fallback planners must still reproduce an exact one.
 Both options default to off and can be enabled independently.
 
+Use `COLONYMIND_PROJECT_CONNECTION=1` to ask the extraction role whether all
+members need a common decision or depend on each other. This optional
+check runs before drafting a plan. It sees the joint descriptions only.
+A negative decision skips joint planning while leaving individual work
+available. A malformed or missing response takes the existing failed-batch
+path. The check charges the normal synthesis budget, cannot grant authority
+and does not change release or cancellation checks. It defaults to off.
+
 ## One private deliverable after a plan
 
 With incremental discovery and project ownership enabled, set
