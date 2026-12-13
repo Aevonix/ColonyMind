@@ -878,7 +878,7 @@ class Ideas:
             for task in self.store.intentions(types=[project_execution.TYPE], recipient=self.owner,
                                               status=["approved", "dispatched"], limit=500):
                 active = (task.context or {}).get(project_execution.TYPE) or {}
-                if active.get("project"):
+                if active.get("project") and not project_execution.closed_block(self, task, now):
                     active_keys.setdefault(active["project"], set()).add(task.dedup_key)
             try:
                 project_execution.advance(self, plans, now, busy_projects, active_keys)

@@ -881,6 +881,13 @@ kind reads state the worker cannot write (`commitment_resolved`,
 `reply_recorded`): a `result_field` check passes on the worker's own summary,
 so it verifies no lesson (the other faculties read `verified` as before).
 
+A blocked project assignment keeps its receipt. It stops occupying the project
+when the bound assignment and sealed plan have expired and all original sources
+are owner commitments that were explicitly fulfilled or cancelled. A pending
+source, unreadable record or unreported assignment keeps the project occupied.
+A new plan still needs current sources and its own approval. A late result from
+the expired assignment cannot satisfy the new plan.
+
 The check decides whether work reported done is done. A report of done whose
 check passed settles `done`, and the report the check read is kept as the
 row's `result`: the evidence. A report of done whose check did not pass

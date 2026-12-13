@@ -188,6 +188,34 @@ def _payload(ideas, plan, now, steps):
     return payload
 
 
+def closed_block(ideas, task, now):
+    """Only retire project occupancy. The board still owns the blocked task and its receipt."""
+    from .ideas import instant
+
+    if (task.status != "dispatched" or task.outcome != "blocked" or not task.assigned_at
+            or not task.hermes_ref or not task.expires_at or task.expires_at > now):
+        return False
+    try:
+        plan = ideas.store.get(task.source_id)
+        if not plan or plan.type != "grounded_offer" or plan.expires_at != task.expires_at:
+            return False
+        steps = _request(plan)  # Reopen the expired plan only to check its original sources.
+        payload = steps and _sealed(ideas, plan, steps)
+        if (not payload or payload["project"] != task.context[TYPE]["project"]
+                or instant(payload["expires"]) != task.expires_at or not payload["sources"]):
+            return False
+        for source in payload["sources"]:
+            if source["tool"] != "commitment" or source["project"] != payload["project"]:
+                return False
+            row = ideas.mind.commitments.get(source["provider_id"])
+            if (not row or row["person_id"] != ideas.owner
+                    or row["status"] not in {"fulfilled", "cancelled"}):
+                return False
+        return True
+    except Exception:
+        return False  # Missing or unreadable evidence cannot free a project.
+
+
 def advance(ideas, plans, now, busy, active_keys):
     """Advance at most one plan this tick. Every branch needs its own decision and slot."""
     from .ideas import digest
