@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from colonymind.config import env_bool
 
+from . import research_identifiers
+
 ROLE = "research_replication"
 CHECK = "replicate"
 PRIMARY = "claim"
@@ -80,26 +82,31 @@ def _key(value):
     return " ".join(re.findall(r"[^\W_]+", value.casefold()))
 
 
-def _identifier(value):
-    """Ignore fragments, queries, and paths on the same host. An unparsed URL is not a record ID."""
+def _identifier(value, *, collection=False):
+    """Return the ordinary source key and optional cross-host record identifier."""
     name = value.strip(" *_\x60")
     if not name or name.startswith("<"):
-        return ""
+        return "", None
     if "://" in name or re.match(r"^[\w.-]+\.[a-zA-Z]{2,}(?:[/?#:]|$)", name):
         try:
             url = urlsplit(name if "://" in name else "https://" + name)
+            if url.username is not None or url.password is not None or url.port == 0:
+                return "", None
             host = (url.hostname or "").lower().removeprefix("www.").rstrip(".")
         except ValueError:
-            return ""
+            return "", None
         if url.scheme not in ("https", "http") or "." not in host or any(c.isspace() for c in name):
-            return ""
-        return host
+            return "", None
+        return host, research_identifiers.resolved(host, url.path)
+    record = research_identifiers.record(name, collection=collection)
+    if record is not None:
+        return record, record
     # "Deed #47" and "Deed 47" name one record. Keep numeric IDs after a
     # label, without turning URL fragments or sections of record 13#4 into IDs.
     if not re.search(r"[/\\]|\.\w+\s*#\d+$", name):
         name = re.sub(r"(?<=[^\W\d_])\s*#(?=\d+$)", " ", name)
     key = _key(re.split("[?#]", name)[0])
-    return "" if len(key) < 3 or key in _UNUSABLE else key
+    return ("" if len(key) < 3 or key in _UNUSABLE else key), None
 
 
 def _prior(evidence):
@@ -107,18 +114,18 @@ def _prior(evidence):
     # Collection notes may use a URL followed by prose instead of a pipe.
     if identifier.lower().startswith(("https://", "http://")):
         identifier = identifier.split()[0].rstrip(",")
-    return _identifier(identifier)
+    return _identifier(identifier, collection=True)
 
 
 def _source(report, evidence):
     identifier, _, locator = evidence.partition("|")
-    source = _identifier(identifier)
+    source, alias = _identifier(identifier)
     answer = _key(report.finding)
     if "|" in locator or locator.lstrip().startswith("<") or answer in _UNUSABLE:
-        return ""
+        return None
     if _key(locator) in _UNUSABLE | {answer, _key(identifier)} or _key(identifier) == answer:
-        return ""
-    return source
+        return None
+    return (source, alias) if source and alias != "" else None
 
 
 def compare(earlier, claim, report, receipt, *, prior_evidence=()):
@@ -131,13 +138,17 @@ def compare(earlier, claim, report, receipt, *, prior_evidence=()):
     if report.gap or claim.gap:
         return "unresolved"
     first, second = _answer(claim.finding), _answer(report.finding)
-    left = {_source(claim, s) for s in claim.sources[:MAX_SUPPORT]} - {""}
-    right = {_source(report, s) for s in report.sources[:MAX_SUPPORT]} - {""}
+    left = any(_source(claim, s) for s in claim.sources[:MAX_SUPPORT])
+    right = {key for s in report.sources[:MAX_SUPPORT] if (key := _source(report, s))}
     if not all((first, second, left, right)):
         return "unresolved"
     # A repeated citation adds no support. A distinct, well-located one still can.
-    used = left | {_prior(s) for s in claim.sources} | {_prior(s) for s in prior_evidence}
-    if not right - used:
+    # A different host cannot make an existing paper independent, and a
+    # different paper cannot override the existing same-host exclusion.
+    prior = [_prior(s) for s in (*claim.sources, *prior_evidence)]
+    used = {key for key, _ in prior}
+    aliases = {alias for _, alias in prior if alias}
+    if not any(key not in used and alias not in aliases for key, alias in right):
         return "same_source"
     if first != second:
         return "conflict"

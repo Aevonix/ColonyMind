@@ -67,3 +67,9 @@ The goal stores an at-closure review inside `result_metadata.research_review`. I
 For the current review, call `Goals.render(goal)`. It recomputes the valid prefix using current ratings, including owner corrections since closure. The underlying settlement and its historical review remain intact. There is no migration, additional scheduling loop or time-based scan.
 
 The implementation is in `sidecar/colonymind/mind/research_plan.py`, `research_review.py` and `research_replication.py`. Run `python -m pytest tests/test_mind_research*.py tests/test_research_outreach.py` from `sidecar` to exercise worker dispatch, correction, restart and closure.
+
+## Repeated research citations
+
+A report can cite a stable research identifier or a supported resolver URL. The comparison also recognizes common DOI, arXiv, PubMed and PubMed Central references, including publisher DOI paths and the arXiv DOI form. Several versions of one preprint count once. ASCII case differences in a DOI do not create a new record. Use a complete identifier with the location after the vertical bar. An earlier collection note can exclude an identifier even if a page reference follows it in prose.
+
+The ordinary web host exclusion still applies. Two links through one resolver cannot independently corroborate a claim, even if the records differ. Distinct explicit identifiers and a separate located source still qualify. These checks use only the identifiers in the reports. They cannot prove that a record exists, link all publication versions, map a PubMed ID to its article DOI, or show that two papers use different data. No source is fetched. A check against an older achievement can withdraw support if its sources now resolve to the same record.
