@@ -215,3 +215,31 @@ def test_third_person_description_only_matches_own_reminder(source, description,
     fields = {"kind": "reminder", **meta}
     project_capture.bind(fields, description, project_capture.scope(source), OWNER)
     assert (fields.get("project_id") == "orchid") is linked
+
+
+@pytest.mark.parametrize("text", [
+    "Tomorrow at noon, remind me to check Orchid room capacity",
+    "Remind me at 7:30 am on Friday to check Orchid room capacity",
+    "Orchid: Please remind me on Thursday at 6pm to check room capacity",
+    "For Orchid, remind me at 08:15 tomorrow to check room capacity",
+    "At midnight remind me to check the room capacity for Orchid.",
+])
+def test_time_position_does_not_reassign_an_owner_reminder(text):
+    fields = {"kind": "reminder", "obligor": "owner"}
+    snapshot = {**fields}
+    project_capture.bind(fields, "Remind them to check the Orchid room capacity", project_capture.scope(text), OWNER)
+    assert fields == {**snapshot, "project_id": "orchid"}
+
+
+@pytest.mark.parametrize("text", [
+    "Tomorrow meeting at noon, remind me to check Orchid room capacity",
+    "Someone tomorrow at noon, remind me to check Orchid room capacity",
+    "Orchid: remind me to meet Pat then check room capacity",
+    "Orchid: remind me at 28:00 to check room capacity",
+    "Orchid: remind me on Wednesday for Pat to check room capacity",
+    "Orchid: remind me at 8pm to call Pat",
+])
+def test_time_normalization_cannot_supply_an_unrelated_task(text):
+    fields = {"kind": "reminder", "obligor": "owner"}
+    project_capture.bind(fields, "Remind them to check the Orchid room capacity", project_capture.scope(text), OWNER)
+    assert fields["project_id"] is None

@@ -66,6 +66,22 @@ _SKIP = frozenset("a an the to for in on by at me i ll will please remind remind
                   "saturday sunday".split())
 
 
+# Match a clock or weekday at the edge of a request. These are lexical
+# cues only. Capture keeps the extractor's original date, wording and parties.
+_DAY = r"(?:(?:on\s+)?(?:today|tonight|tomorrow|(?:next\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day))"
+_CLOCK = r"(?:(?:at|by)\s+)?(?:noon|midnight|(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]m)?|(?:1[0-2]|0?[1-9])\s*[ap]m)"
+_TIME = rf"(?:{_DAY}(?:\s+{_CLOCK})?|{_CLOCK}(?:\s+{_DAY})?)"
+_LEADING_TIME = re.compile(rf"^{_TIME}(?:,\s*|\s+)(?=\w)")
+_REMIND = re.compile(rf"^(?:please\s+)?remind me(?:\s+{_TIME})?\s+to\s+")
+
+
+def _request(part: str) -> tuple[str, bool]:
+    """Leave task content untouched. Temporal phrases alone cannot name a project."""
+    body = _LEADING_TIME.sub("", part, count=1)
+    reminder = _REMIND.match(body)
+    return (body[reminder.end():], True) if reminder else (body, False)
+
+
 def _words(text: str) -> str:
     return " ".join(word for word in re.findall(r"\w+", text) if word not in _SKIP)
 
@@ -155,10 +171,11 @@ def scope(text: str | None, *, multiple: bool = False) -> Scope | None:
     tasks, reminders = [], []
     for part in parts:
         part = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", part)
-        if not _ACTION.match(part):
+        request, reminder = _request(part)
+        if not reminder and not _ACTION.match(request):
             return None
-        tasks.append(_words(part))
-        if re.match(r"^(?:please\s+)?remind me to\s+", part):
+        tasks.append(_words(request))
+        if reminder:
             reminders.append(tasks[-1])
     return Scope(project, tuple(tasks), tuple(reminders))
 
