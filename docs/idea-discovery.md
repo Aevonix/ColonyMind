@@ -178,6 +178,11 @@ This is off by default. Newly issued eligible cards have up to seven days,
 capped by the next commitment deadline. Each worker inherits that same
 deadline. Enabling this option leaves earlier plans unchanged.
 
+A temporary vault or database read failure pauses a pending project.
+The controller retains its existing slot and original deadline. It must
+verify current sources again before displaying, approving or assigning
+the work. Expired projects stay unavailable even before the next tick.
+
 A planner can still request a single deliverable or none. If a second
 deliverable would build on the first, the planner selects two distinct
 templates on one line. For example, an invoice review could produce a

@@ -14,9 +14,11 @@ import json
 import logging
 import math
 import re
+import sqlite3
 from typing import Any
 
 from colonymind.mind.rank import Candidate, rank
+from colonymind.secrets.vault import VaultUnavailable
 from . import project_execution, project_repair, project_sequence
 from .ideas_copy import PROMPT, RETRY_PROMPT, fallback_copy, named, validate_copy
 from .ideas_presentation import BUILD_STATUS, KINDS, presentation
@@ -355,6 +357,11 @@ class Ideas:
         return source["ref"] in refs
 
     def valid(self, row, *, now=None, accepted=False, current=None):
+        # Presentation, Build and worker handoff require a positive check.
+        return self._validity(row, now=now, accepted=accepted, current=current) is True
+
+    def _validity(self, row, *, now=None, accepted=False, current=None) -> bool | None:
+        """Only the scheduler distinguishes an inaccessible pending project from a stale one."""
         if not marked(row) or row.entity_id != self.owner:
             return False
         idea = row.context["idea"]
@@ -364,7 +371,8 @@ class Ideas:
         now = now or self.mind.clock()
         # Accepted work has its own frozen receipt; stale source-derived copy
         # and results are never disclosed after correction or erasure.
-        if not accepted and (row.expires_at is None or row.expires_at <= now):
+        waiting = idea.get("project_key") and row.status in {"proposed", "approved"}
+        if (waiting or not accepted) and (row.expires_at is None or row.expires_at <= now):
             return False
         try:
             current = current or self.source_current  # a caller may share one per-request memo
@@ -381,6 +389,9 @@ class Ideas:
                     sources = [{**s, "discovered": True} for s in sources]
             return all(current(s, now, fresh=not accepted or bool(s.get("discovered") and row.status == "approved"))
                        for s in sources)
+        except (VaultUnavailable, sqlite3.OperationalError):
+            # Discovery has consumed this revision. Wait on the same row and deadline.
+            return None if waiting else False
         except Exception:
             return False
 
@@ -629,7 +640,7 @@ class Ideas:
                             coverage[project_sequence.PARALLEL] = 1
             previous = [r for r in self.rows() if r.context["idea"]["action_key"] == payload["action_key"]]
             for row in previous:
-                if row.status == "proposed" and not self.valid(row, now=now):
+                if row.status == "proposed" and self._validity(row, now=now) is False:
                     self.store.transition(row.id, "expired", action="idea_expired", at=now)
             previous = [self.store.get(r.id) for r in previous]
             if any(r.status != "expired" for r in previous):
@@ -861,15 +872,15 @@ class Ideas:
                 if row.context["idea"].get("copy") != COPY_VERSION:
                     self.store.transition(row.id, "expired", action="idea_copy_retired", at=now)
                     retired = True
-                elif not self.valid(row, now=now):
+                elif (valid := self._validity(row, now=now)) is False:
                     self.store.transition(row.id, "expired", action="idea_expired", at=now)
-                elif schedule:
+                elif valid and schedule:
                     # New work, so only on the tick that forms work (the mind on, the body alive).
                     try:
                         self.start(row, now)
                     except Exception as error:
                         logger.warning("idea %s not started (%s)", row.id, type(error).__name__)
-            elif row.status == "approved" and started(row) and not self.valid(row, now=now):
+            elif row.status == "approved" and started(row) and self._validity(row, now=now) is False:
                 # A started idea the board has not taken yet lapses with its sources, as a passive card does.
                 self.mind.outcomes.record(row.id, status="expired", summary="the idea's sources are no longer current",
                                           by="mind", implicit_verdict=False)
