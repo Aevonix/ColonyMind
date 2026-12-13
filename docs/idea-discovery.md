@@ -109,6 +109,23 @@ and their display text repairs. The default keeps the normal deliberation route.
 connector work and execution of accepted plans retain their existing routes. The same source, deadline,
 authorization and withdrawal checks apply on either route.
 
+With this planning role, `COLONYMIND_PROJECT_BINDING` can name a preferred
+binding for joint proposals and copy repairs. Use the exact case-sensitive
+binding name from the planning candidates. An unset, unknown or ineligible
+name leaves the order unchanged. The remaining candidates keep their order
+and the usual fallback policy applies. Verify the selected binding in model
+usage for the planning role. Clear the setting to restore the default.
+
+Set `COLONYMIND_PROJECT_SOURCE_ANCHOR=1` to select the first controller
+record's full description as the anchor of a verified joint packet. This
+avoids asking the model to reproduce a title exactly. The same description
+is used for copy repair. Every member must still have a distinct source
+citation, and the usual copy, identity and release checks still apply.
+Single tasks and connector evidence retain their original anchor checks.
+If a preferred planning binding is configured, only its answers receive
+the supplied anchor. Fallback planners must still reproduce an exact one.
+Both options default to off and can be enabled independently.
+
 ## One private deliverable after a plan
 
 With incremental discovery and project ownership enabled, set

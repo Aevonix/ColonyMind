@@ -747,8 +747,10 @@ class Ideas:
                             raise ValueError("invalid_batch")
                         # An offer may cite only the sources its own call saw; publish ranks across calls.
                         seen = {s["key"] for s in chunk}
-                        offers += [o for o in result["offers"] if isinstance(o, dict) and isinstance(o.get("sourceIds"), list)
-                                   and all(isinstance(i, str) and i in seen for i in o["sourceIds"])]
+                        for offer in result["offers"]:
+                            if (isinstance(offer, dict) and isinstance(offer.get("sourceIds"), list)
+                                    and all(isinstance(i, str) and i in seen for i in offer["sourceIds"])):
+                                offers.append(project_ideas.assemble(offer, chunk, route, response))
                     except asyncio.CancelledError:
                         raise
                     except Exception as chunk_error:

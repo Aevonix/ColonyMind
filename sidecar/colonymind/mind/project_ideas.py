@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import timedelta
+import os
 
 from colonymind.commitments import project_capture, project_refs
 from colonymind.config import env_bool, env_choice
@@ -43,6 +44,10 @@ def synthesis_context(batch):
     if (batch is not None and batch.project
             and env_choice("COLONYMIND_PROJECT_ROLE", ("planning", "reasoning"), "reasoning") == "planning"):
         context["function_role"] = "planning"
+        # Binding names are case-sensitive. This hint comes from host policy alone.
+        preferred = os.environ.get("COLONYMIND_PROJECT_BINDING", "").strip()
+        if preferred:
+            context["preferred_binding"] = preferred
     return context
 
 
@@ -142,6 +147,21 @@ def choose(groups, *, owner, now, meta, covered, actions, ordinary):
         if retry or (due and (priority[1] is None or due < priority[1])):
             return ordinary
     return best
+
+
+def assemble(offer, sources, route, response):
+    """Fill a redundant title before full packet validation and copy repair.
+
+    When configured for a particular planner, keep the historical acceptance
+    criteria for fallback answers. Neither the model nor its prose sets the route.
+    """
+    if (len(sources) < 2 or not sources[0].get("project")
+            or not env_bool("COLONYMIND_PROJECT_SOURCE_ANCHOR")):
+        return offer
+    preferred = route.get("preferred_binding")
+    if preferred and getattr(response, "binding", None) != preferred:
+        return offer
+    return {**offer, "anchor": sources[0]["value"]["description"]}
 
 
 def check_offer(offer, sources, chosen):

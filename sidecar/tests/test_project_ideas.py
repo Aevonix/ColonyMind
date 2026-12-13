@@ -1,5 +1,6 @@
 """One grounded project action through the existing commitment discovery pipeline."""
 from datetime import timedelta
+from types import SimpleNamespace
 import json
 
 import pytest
@@ -133,7 +134,8 @@ async def test_no_call_without_two_valid_members(env, commitments, monkeypatch, 
 
 
 @pytest.mark.parametrize("fault", ["partial", "metadata", "shared", "missing", "split", "changed", "family"])
-async def test_no_joint_offer_without_exact_support_from_every_description(env, commitments, fault):
+async def test_no_joint_offer_without_exact_support_from_every_description(env, commitments, fault, monkeypatch):
+    monkeypatch.setenv("COLONYMIND_PROJECT_SOURCE_ANCHOR", "1")
     a, _ = pair(env, commitments)
 
     def rewrite(offers):
@@ -278,3 +280,97 @@ async def test_planning_role_applies_to_project_call_and_deadline_only(env, comm
     assert len(env.ideas.catalog()) == 1
     assert len(routes) == 2 and all(route["function_role"] == "planning" for route in routes)
     assert routes[1]["workload"] == "background"
+
+
+async def test_project_binding_stays_on_joint_planner_and_copy_repair(env, commitments, monkeypatch):
+    ordinary = {"task": "mind_deliberate"}
+    monkeypatch.setenv("COLONYMIND_PROJECT_BINDING", "  Local.Review  ")
+    monkeypatch.setenv("COLONYMIND_PROJECT_ROLE", "reasoning")
+    project = SimpleNamespace(project="shared")
+    assert project_ideas.synthesis_context(project) == ordinary
+    monkeypatch.setenv("COLONYMIND_PROJECT_ROLE", "planning")
+    assert project_ideas.synthesis_context(None) == ordinary
+    assert project_ideas.synthesis_context(SimpleNamespace(project=None)) == ordinary
+    pair(env, commitments)
+    original, routes, good = env.model.complete, [], {}
+
+    def missing_copy(offers):
+        offer, = joint(offers)
+        good.update(offer.pop("content"))
+        return [offer]
+
+    async def capture(messages, **kwargs):
+        routes.append(kwargs["context"])
+        # A later environment change cannot steer an in-flight repair.
+        monkeypatch.setenv("COLONYMIND_PROJECT_BINDING", " ")
+        return await original(messages, **kwargs)
+
+    env.model.rewrite = missing_copy
+    env.model.retry = lambda offers: [{"index": 0, "content": good}]
+    monkeypatch.setattr(env.model, "complete", capture)
+    await advance(env, 3 * 1440)
+    assert len(env.ideas.catalog()) == 1 and len(routes) == 2
+    assert all(r["preferred_binding"] == "Local.Review" and r["function_role"] == "planning" for r in routes)
+    assert project_ideas.synthesis_context(project) == {**ordinary, "function_role": "planning"}
+
+
+@pytest.mark.parametrize("source_anchor", [False, True])
+async def test_project_anchor_can_come_from_store(env, commitments, monkeypatch, source_anchor):
+    monkeypatch.setenv("COLONYMIND_PROJECT_SOURCE_ANCHOR", str(int(source_anchor)))
+    pair(env, commitments)
+    env.model.rewrite = lambda offers: [dict(joint(offers)[0], anchor="Invented task")]
+    await advance(env, 3 * 1440)
+    assert bool(env.ideas.catalog()) is source_anchor
+    assert env.model.calls == 1
+    if source_anchor:
+        row, = env.ideas.catalog()
+        assert "Invented task" not in json.dumps(env.ideas.open(row.context["idea"]["private"]))
+
+
+async def test_copy_retry_uses_verified_project_description(env, commitments, monkeypatch):
+    monkeypatch.setenv("COLONYMIND_PROJECT_SOURCE_ANCHOR", "1")
+    pair(env, commitments)
+    observed = []
+    expected = []
+
+    def rewrite(offers):
+        packet, = joint(offers)
+        expected.append(packet["anchor"])
+        packet.pop("content")
+        packet["anchor"] = "Invented task"
+        packet["sourceIds"].reverse()
+        return [packet]
+
+    env.model.rewrite = rewrite
+    env.model.retry = lambda offers: observed.extend(o["anchor"] for o in offers) or []
+    await advance(env, 3 * 1440)
+    assert expected and observed and set(observed) == set(expected)
+    assert not env.ideas.catalog()
+
+
+def test_single_task_keeps_model_anchor(monkeypatch):
+    monkeypatch.setenv("COLONYMIND_PROJECT_SOURCE_ANCHOR", "1")
+    offer = {"anchor": "check this"}
+    assert project_ideas.assemble(offer, [{}], {}, None) is offer
+    assert project_ideas.assemble(offer, [{}, {}], {}, None) is offer
+
+
+@pytest.mark.parametrize("binding", ["preferred", "fallback", None])
+async def test_only_preferred_response_can_use_store_anchor(env, commitments, monkeypatch, binding):
+    monkeypatch.setenv("COLONYMIND_PROJECT_SOURCE_ANCHOR", "1")
+    monkeypatch.setenv("COLONYMIND_PROJECT_ROLE", "planning")
+    monkeypatch.setenv("COLONYMIND_PROJECT_BINDING", "preferred")
+    pair(env, commitments)
+    env.model.rewrite = lambda offers: [dict(joint(offers)[0], anchor="Paraphrase")]
+    send = env.model.complete
+
+    async def complete(messages, **kwargs):
+        reply = await send(messages, **kwargs)
+        if binding:
+            reply.binding = binding
+        return reply
+
+    monkeypatch.setattr(env.model, "complete", complete)
+    await advance(env, 3 * 1440)
+    assert bool(env.ideas.catalog()) is (binding == "preferred")
+    assert env.model.calls == 1
