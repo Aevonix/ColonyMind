@@ -199,3 +199,19 @@ def test_disabled_is_original_capture_and_identity(tmp_path, monkeypatch, flag):
     _capture(store, "[project: Sun] " + REVIEW, _item(REVIEW), turn="t-2")
     row, = _open(store, OWNER)
     assert row["metadata"] == {"source_turn": "t-1"}
+
+
+@pytest.mark.parametrize("source, description, meta, linked", [
+    ("For Orchid, please remind me to verify the hall capacity.", "Remind them to verify hall capacity", {}, True),
+    ("Orchid: remind me to compare supplier bids", "Remind them to compare the supplier bids", {}, True),
+    ("Review Orchid invoices today", "Remind them to review the invoices", {}, False),
+    ("Remind me to review Orchid invoices", "Remind them to review invoices", {"obligor": "assistant"}, False),
+    ("Remind me to review Orchid invoices", "Remind them to review invoices", {"counterpart": "other"}, False),
+    ("Remind me to review Orchid invoices", "Remind them to review invoices", {"kind": "answer"}, False),
+    ("Remind me to review Orchid invoices", "Remind them to review other invoices", {}, False),
+    ("[project: Orchid]\nReview bids\nRemind me to test the prototype", "Remind them to review bids", {}, False),
+])
+def test_third_person_description_only_matches_own_reminder(source, description, meta, linked):
+    fields = {"kind": "reminder", **meta}
+    project_capture.bind(fields, description, project_capture.scope(source), OWNER)
+    assert (fields.get("project_id") == "orchid") is linked

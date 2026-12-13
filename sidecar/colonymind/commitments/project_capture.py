@@ -93,11 +93,19 @@ def conflicts(metadata: dict | None, text: str | None) -> bool:
 class Scope:
     project: str
     tasks: tuple[str, ...]
+    reminders: tuple[str, ...] = ()
 
-    def matches(self, description: str) -> bool:
+    def matches(self, description: str, *, owner_reminder: bool = False) -> bool:
         body = _strip(description.casefold(), self.project)
+        candidates = self.tasks
+        # An extractor may paraphrase the owner's "remind me" in third person.
+        # Keep the check local to that reminder. Never discard object pronouns
+        # from the actual task or treat a request for someone else as the owner.
+        if owner_reminder and body and (prefix := re.match(r"^\s*remind them to\s+", body)):
+            candidates = self.reminders
+            body = body[prefix.end():]
         words = _words(body or "")
-        return " " in words and any(f" {words} " in f" {task} " for task in self.tasks)
+        return " " in words and any(f" {words} " in f" {task} " for task in candidates)
 
 
 def scope(text: str | None, *, multiple: bool = False) -> Scope | None:
@@ -144,23 +152,27 @@ def scope(text: str | None, *, multiple: bool = False) -> Scope | None:
     parts = [p.strip() for p in re.split(r"[;\n]|(?<=[.!])\s+", body) if p.strip()]
     if not 1 <= len(parts) <= (8 if heading else 1):
         return None
-    tasks = []
+    tasks, reminders = [], []
     for part in parts:
         part = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", part)
         if not _ACTION.match(part):
             return None
         tasks.append(_words(part))
-    return Scope(project, tuple(tasks))
+        if re.match(r"^(?:please\s+)?remind me to\s+", part):
+            reminders.append(tasks[-1])
+    return Scope(project, tuple(tasks), tuple(reminders))
 
 
 def bind(metadata: dict, description: str, current: Scope | None, owner: str):
     """Only trusted capture supplies metadata.project_id, never model output."""
     metadata.pop("project_id", None)
+    owner_reminder = (metadata.get("kind") == "reminder" and not metadata.get("counterpart")
+                      and party(metadata.get("obligor"), owner_names=[owner]) in (None, "owner"))
     if (current and metadata.get("kind") in (None, "reminder", "answer")
             and not any(metadata.get(k) for k in ("recipient", "grant", "content", "reschedule"))
             and all(party(metadata.get(k), owner_names=[owner]) in (None, "owner", "assistant")
                     for k in ("obligor", "counterpart"))
-            and current.matches(description)):
+            and current.matches(description, owner_reminder=owner_reminder)):
         metadata["project_id"] = current.project
     elif refs.key(description):
         # Discovery already treats a null ID as an explicit abstention. Keep
