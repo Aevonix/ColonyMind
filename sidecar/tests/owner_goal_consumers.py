@@ -12,7 +12,7 @@ CONSUMERS = {
     "init.py": {"_initiative_rows"},
     "initiatives/store.py": {"InitiativeStore." + name for name in (
         "_create_tables create_with_outcome get get_by_dedup_key get_active_by_dedup_base update list count "
-        "retry create_intention transition "
+        "retry create_intention transition goal_steps existing_keys covered_commitments issued_idea_actions "
         "_guarded_transition answer_request answer_request_write answer_requests_since intentions findings "
         "lesson_rows get_by_ask_code get_by_hermes_ref open_ask_codes count_transitions last_transition_at "
         "failures_since tokens_since prune_intentions log_history last_responses get_history "
@@ -120,6 +120,10 @@ def run(stores, monkeypatch, snapshot):
                 assert store.get(target) is None
                 assert store.get_by_dedup_key(target) is None
                 assert store.get_active_by_dedup_base(target) is None
+                assert store.goal_steps(target) == []
+                assert store.existing_keys({target}) == set()
+                assert store.covered_commitments({target}) == set()
+                assert store.issued_idea_actions(target) == set()
                 assert not store.finished_under_base(target, other_than="absent")
                 assert store.get_by_hermes_ref(target) is None
                 assert store.get_by_ask_code(target) is None
