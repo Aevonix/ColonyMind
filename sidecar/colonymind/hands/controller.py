@@ -830,7 +830,10 @@ class Controller(DefinitionOperations, ObligationOperations, NoticeOperations, E
                               owner_spoke_since=None)
             if task["obligation_id"]:
                 await self.update("obligations", "id", task["obligation_id"], state="superseded", closed_reason="revised")
-                await self._create_obligation(task)
+                # A queued task's origin is only its creation marker. Preserve the return
+                # address verified at dispatch, even across multiple intent revisions.
+                previous = await self.obligation(task["obligation_id"])
+                await self._create_obligation({**task, "origin_ref": previous["owner_ref"]})
             hands = await self.all("SELECT * FROM hands WHERE task_id=?", (tid,))
             for hand in hands:
                 if hand["state"] not in TERMINAL:

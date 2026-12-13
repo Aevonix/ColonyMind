@@ -284,7 +284,12 @@ async def test_dispatched_task_keeps_affinity_across_revisions_and_continuations
         epoch=EPOCH, delegation_id=hid, lease_token=plan['lease_token']), key())
     await c.bind(hid, wire.BindRequest(epoch=EPOCH, executor_ref=hid, child_session='first-child'), key())
     await finish(c, plan)
+    before = await c.obligation((await c.get_task(tid))['obligation_id'])
     await c.revise(tid, wire.ReviseRequest(goal='Check revised draft'), key())
+    after = await c.obligation((await c.get_task(tid))['obligation_id'])
+    assert before['id'] != after['id']
+    assert before['owner_ref']['chat'] == 'original'
+    assert after['owner_ref'] == before['owner_ref']
     await c.close()
     await c.connect()
     for reference in [tid, hid]:
