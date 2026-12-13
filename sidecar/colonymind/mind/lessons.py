@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from colonymind.util.temporal import now_utc, parse_utc as _utc
 
-from . import lesson_match, lesson_outcomes
+from . import lesson_match, lesson_outcomes, lesson_queue
 
 logger = logging.getLogger(__name__)
 
@@ -1374,26 +1374,24 @@ class Lessons:
 
     # -- the night ------------------------------------------------------------------------------
 
-    def _owner_sessions(self, now: datetime) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-        """The owner's own sessions with a turn after the watermark and at least two owner messages (a
-        verdict follows work), newest first, each with its last turns; and the newest turn time read."""
+    def _owner_sessions(self, now: datetime) -> Tuple[List[Dict[str, Any]], Optional[str], lesson_queue.Deferred]:
+        """Read at most six qualifying owner sessions and prepare the next cursor."""
         self._work_coverage = {'session_limit': LESSON_SESSIONS, 'turn_limit': LESSON_SESSION_TURNS,
                                'sessions_reviewed': 0, 'sessions_omitted': 0, 'sessions_with_omitted_turns': 0}
         if not self.available:
-            return [], None
+            return [], None, lesson_queue.Deferred()
         watermark = (self.mind_state.get(WATERMARK) or {}).get("text") if self.mind_state is not None else None
         since = str(watermark or (now - FIRST_LOOK).astimezone(timezone.utc).isoformat())
         from .consolidate import SELF_TURN_SQL
         from colonymind.memory import curated
+        saved = (self.mind_state.get(lesson_queue.PENDING) or {}).get("text") if watermark else None
         with closing(self.ledger._connect()) as conn:
-            recent = conn.execute(
-                f"SELECT s.session_id, max(coalesce(s.occurred_at, s.ingested_at)) AS last_at FROM turn_sources s "
-                f"WHERE s.contact_id=? AND s.scope='person' AND {SELF_TURN_SQL} "
-                f"AND coalesce(s.occurred_at, s.ingested_at) > ? GROUP BY s.session_id ORDER BY last_at DESC",
-                (self.owner_id, since)).fetchall()
-            sessions, newest = [], None
-            for item in recent:
-                newest = max(newest or "", str(item["last_at"]))
+            conn.execute("BEGIN")  # Capture revision identities and their messages in one read snapshot.
+            recent = lesson_queue.candidates(conn, self.owner_id, since, saved)
+            newest = max((item["last_at"] for item in recent if not item["pending"]), default=None)
+            sessions = []
+            examined = 0
+            for examined, item in enumerate(recent, 1):
                 rows = conn.execute(
                     f"SELECT s.turn_id, s.messages_json, coalesce(s.occurred_at, s.ingested_at) AS at "
                     f"FROM turn_sources s WHERE s.contact_id=? AND s.session_id=? AND s.scope='person' "
@@ -1424,12 +1422,16 @@ class Lessons:
                         and message["content"].strip()]})
                 owner_messages = sum(role == "user" for turn in turns for role, _ in turn["messages"])
                 if owner_messages >= 2:
-                    sessions.append({"session_id": str(item["session_id"]), "turns": turns})
+                    session = {"session_id": str(item["session_id"]), "turns": turns}
+                    if item["pending"]:
+                        session["pending_key"] = item["key"]
+                    sessions.append(session)
                 if len(sessions) >= LESSON_SESSIONS:
                     break
             self._work_coverage['sessions_reviewed'] = len(sessions)
             self._work_coverage['sessions_omitted'] = max(0, len(recent) - len(sessions))
-        return sessions, newest
+        deferred = lesson_queue.remainder(recent[examined:], LESSON_SESSIONS * FIRST_LOOK.days)
+        return sessions, newest, deferred
 
     def _session_uses(self, session_ids: Iterable[str], now: datetime) -> Dict[str, List[Any]]:
         wanted = set(session_ids)
@@ -1465,7 +1467,7 @@ class Lessons:
         """What the night's lesson call sees, every item labelled: the owner's messages (``tN``), the
         verified results (``iN``) and the current lessons they bear on."""
         from .outcomes import hermes_reason
-        sessions, newest = self._owner_sessions(now)
+        sessions, newest, deferred = self._owner_sessions(now)
         from colonymind.work.verdicts import reply_identities
         identities = reply_identities(sessions)
         uses = self._session_uses([item["session_id"] for item in sessions], now)
@@ -1527,7 +1529,7 @@ class Lessons:
         return {"owner": owner, "order": order, "events": events,
                 "lessons": {lesson.id: lesson for lesson in current},
                 "text": "\n".join(lines), "newest": newest, "sessions": sessions,
-                "work_coverage": self._work_coverage}
+                "work_coverage": self._work_coverage, "deferred": deferred}
 
     @staticmethod
     def _verdicts(verdicts: Any, packet: Mapping[str, Any], night: Any) -> Dict[str, str]:
@@ -1870,8 +1872,16 @@ class Lessons:
             metadata = dict(row.result_metadata or {}) if isinstance(row.result_metadata, dict) else {}
             metadata["lessons_seen"] = self._seen_key(row)
             self.store.update(row.id, result_metadata=metadata)
-        if packet["newest"] and self.mind_state is not None:
-            self.mind_state.set(WATERMARK, text=str(packet["newest"]), now=now)
+        if self.mind_state is not None:
+            # Save the remaining revisions first. A crash before the watermark
+            # moves leaves fresh rows eligible for the existing idempotent retry.
+            pending = packet["deferred"].text
+            if pending:
+                self.mind_state.set(lesson_queue.PENDING, text=pending, now=now)
+            elif self.mind_state.get(lesson_queue.PENDING):
+                self.mind_state.delete(lesson_queue.PENDING)
+            if packet["newest"]:
+                self.mind_state.set(WATERMARK, text=str(packet["newest"]), now=now)
 
     async def night(self, night: Any, now: datetime, *, call: Any, on_verdicts=None) -> None:
         """The night's lesson stage: one call, validated operations, scored uses, then ``review``; then the vectors
@@ -1906,13 +1916,16 @@ class Lessons:
             from colonymind.memory import curated
             sources = [turn["turn_id"] for session in packet["sessions"] for turn in session["turns"]]
 
-            def withdrawn():
+            def stale():
                 if sources and any(curated.forgotten_mask(self.ledger, sources)):
                     night.count("lesson_packets_withdrawn")
                     return True
+                if not lesson_queue.current(self.ledger, self.owner_id, packet["sessions"]):
+                    night.count("lesson_packets_superseded")
+                    return True
                 return False
 
-            if withdrawn():
+            if stale():
                 return
             judged = await self._vetted(self._verdicts(answer.get("verdicts"), packet, night), packet, night)
             if conflicts := packet.get("ambiguous_verdicts"):
@@ -1941,7 +1954,7 @@ class Lessons:
                 await self._gate_plans(plans, night, call)
             # Vetting and novelty checks can await another model. Recheck
             # the packet once before applying, scoring or handing it off.
-            if withdrawn():
+            if stale():
                 return
             for plan in plans:
                 from colonymind.hands.runtime import admit_hand_plan
@@ -1953,6 +1966,11 @@ class Lessons:
         if on_verdicts is not None:
             on_verdicts(packet, judged, night, now)
         self._mark(packet, now)
+        deferred = packet["deferred"]
+        if deferred.waiting:
+            night.count("lesson_sessions_deferred", deferred.waiting)
+        if deferred.dropped:
+            night.count("lesson_sessions_overflow", deferred.dropped)
         changed = self.review(now, self.tally(now))
         for key, ids in changed.items():
             if ids:

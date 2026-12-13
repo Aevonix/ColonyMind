@@ -113,6 +113,22 @@ admission, scoring and work projection and leaves the watermark intact for a lat
 during vetting are separate. The checks do not lock the ledger over inference or guarantee
 atomicity with subsequent writes. The normal lineage and work projection checks still apply.
 
+The first packet takes the newest qualifying sessions. After successful review, the scan retains
+up to one week of packet capacity (42 unexamined sessions) in `lessons.pending_sessions` as
+hashes of the latest source identity and revision, with one time bound. Fresh sessions alternate
+with deferred ones, fresh first. Earlier deferrals keep priority over new overflow. Six sessions
+and eight turns per session remain the limits. A new head supersedes a deferral. Review rebuilds
+each session from current owner sources and rechecks deferred heads as a batch after model waits.
+On a change it leaves the packet pending (`lesson_packets_superseded`). Missing heads and
+withdrawn turns never supply old message bodies from the queue. An invalid answer or budget
+refusal leaves both markers in place. The scan still uses occurrence time for new activity, so
+a late backdated import behind the watermark does not create new work.
+
+`lesson_sessions_deferred` counts retained session references, including sessions that may prove
+ineligible when examined. `lesson_sessions_overflow` counts references beyond 42. Sustained
+overload can still miss evidence. Sessions omitted before this change cannot be reconstructed
+from the old watermark.
+
 In the plain order, **work** follows lessons (`mind.faculties.work_records`): up to 16 schema-validated
 3-8-word titles in one budgeted call, plus exact links from the lessons stage's
 vetted verdict inbox. Pending titles and verdicts have durable retry watermarks;
