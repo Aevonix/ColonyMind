@@ -9,8 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import re
+import sqlite3
 
 from colonymind.config import env_bool
+from colonymind.secrets.vault import VaultUnavailable
 
 from . import project_repair as repair, project_sequence as sequence
 
@@ -494,15 +496,29 @@ def brief(ideas, task, now):
     ])
 
 
+class ProjectEvidenceUnavailable(RuntimeError):
+    """A board receipt cannot be checked or sealed yet. Leave the task unsettled."""
+
+
+def _defer_if_unavailable(task, error):
+    # Unknown and forgotten references, bad data and permanent SQL errors keep
+    # their usual disposition. The original deadline still bounds redelivery.
+    busy = (isinstance(error, sqlite3.OperationalError)
+            and (getattr(error, "sqlite_errorcode", 0) & 0xff) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+    if task.hermes_kind == "kanban" and (isinstance(error, VaultUnavailable) or busy):
+        raise ProjectEvidenceUnavailable from None
+
+
 def review(ideas, task, summary, receipt, now):
     """Keep private work behind the plan's owner check and live source bindings."""
     fields = _fields(summary)
-    status = _assess(ideas, task, fields.copy(), receipt, now)
+    status = _assess(ideas, task, fields.copy(), receipt, now, redeliver=True)
     if status != "supported":
         return {"assessment": status}
     try:
         ref = ideas.seal({"work": task.id, "plan": task.source_id, "receipt": receipt, "report": summary})
-    except Exception:
+    except Exception as error:
+        _defer_if_unavailable(task, error)
         return {"assessment": "unavailable"}
     check = {"assessment": status, "artifact_ref": ref}
     if task.context[TYPE]["kind"] == sequence.REVIEW:
@@ -541,7 +557,7 @@ def assess(ideas, task, summary, receipt, now):
     return _assess(ideas, task, _fields(summary), receipt, now)
 
 
-def _assess(ideas, task, fields, receipt, now):
+def _assess(ideas, task, fields, receipt, now, *, redeliver=False):
     if (not task.assigned_at or not task.hermes_ref or receipt != task.hermes_ref
             or task.status != "dispatched"):
         return "receipt"
@@ -552,7 +568,9 @@ def _assess(ideas, task, fields, receipt, now):
         payload, history = current_stage
         if receipt in history.receipts:
             return "receipt"
-    except Exception:
+    except Exception as error:
+        if redeliver:
+            _defer_if_unavailable(task, error)
         return "stale"
     status = _check_fields(task.context[TYPE]["kind"], fields, payload, history)
     # An unusable draft must still leave the existing input advisory in place.

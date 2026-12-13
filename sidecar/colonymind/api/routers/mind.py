@@ -136,6 +136,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from colonymind.mind import audit
 from colonymind.mind.authority import CLASSES, LEVELS
 from colonymind.mind.outcomes import VERDICTS
+from colonymind.mind.project_execution import ProjectEvidenceUnavailable
 from colonymind.api.public_spec import PUBLIC
 
 logger = logging.getLogger(__name__)
@@ -578,10 +579,14 @@ async def outcome(body: OutcomeBody) -> Dict[str, Any]:
     """The body's report; a task held for the owner settles with its continuation, not its worker's report."""
     mind = _require()
     report = getattr(mind, "report", None) or mind.outcomes.record
-    return _entry(report(
-        body.id, status=body.status, outcome=body.outcome, final=body.final, hermes_ref=body.hermes_ref,
-        summary=body.summary or "", error=body.error, verified=body.verified, result=body.result, run=body.run,
-        block_kind=body.block_kind if body.hermes_kind == "kanban" else None))
+    try:
+        return _entry(report(
+            body.id, status=body.status, outcome=body.outcome, final=body.final, hermes_ref=body.hermes_ref,
+            summary=body.summary or "", error=body.error, verified=body.verified, result=body.result, run=body.run,
+            block_kind=body.block_kind if body.hermes_kind == "kanban" else None))
+    except ProjectEvidenceUnavailable:
+        # The regular reconciliation will offer the same receipt again.
+        raise HTTPException(503, detail={"code": "project_evidence_unavailable"}) from None
 
 
 @router.get("/outbox")

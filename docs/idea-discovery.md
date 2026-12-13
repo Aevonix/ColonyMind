@@ -167,6 +167,14 @@ A supported deliverable stays sealed and is shown through the original
 owner card while its sources and ratings remain current. It creates no
 further tasks and contributes no artifact text to general recall.
 
+If the sealed store is unavailable or its database is busy when a bound
+board result arrives, the report endpoint can return HTTP 503 with code
+`project_evidence_unavailable`. Keep the original board receipt eligible
+for redelivery. Reconciliation checks the same job, source revisions,
+deadline and evidence again. No new worker is needed. Missing references
+and unsupported content still fail validation. Recovery requires the board
+to retain the original result and the store to recover before expiry.
+
 Run `python -m pytest tests/test_project_execution.py tests/test_project_ideas.py`
 from the sidecar directory to exercise the worker, receipt and withdrawal paths.
 
