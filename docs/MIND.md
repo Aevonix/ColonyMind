@@ -2369,3 +2369,39 @@ the capture platform's home channel, so an owner reminder is a delivery the
 grader attributes to the mind rather than a board task. The drives family
 runs the `full`, `full-drives`, `full-broadcast` and per-drive arms
 (docs/PAIRED-AGENT-BENCHMARK.md).
+
+## Dispatch wakeups, recovery and verification
+
+Set `mind.dispatch_events: true` in the instance YAML to enable the
+optional gateway listener. Restart the adapter after installation. The
+instance credential can wait on `GET /v1/mind/dispatch-wait` with the
+previous opaque cursor in `since`. A new value tells the existing body
+thread to pull again. A wait can hold a connection for 12 seconds. An
+older sidecar, connection loss or unsupported gateway retains periodic
+polling. The signal contains no task content and grants no authority.
+
+A newly bound task can advance one normal board pass after reconciliation.
+The current gateway must hold the dispatcher lock. Pauses, selected boards,
+task eligibility, priority and all native concurrency limits still apply.
+An earlier pass may start other eligible work on that board. Check
+`body.dispatch_events` in mind status for connection, signals (including
+the initial synchronization) and early board passes. A pass can start zero
+workers. Workers never subscribe.
+
+Recovery uses the original intention and board key. A recent unbound
+approval can request two extra pulls, normally after 15 seconds and one
+minute later. Held reservations defer pickup. A fresh board snapshot from
+the service can restore an unambiguous lost binding. Absence or silence
+never authorizes replacing a bound worker. Native crash handling retains
+control of its claims and retry limits.
+
+Set `environment.COLONYMIND_OBJECTIVE_VERIFICATION: '1'` in the instance
+YAML and restart the sidecar for independent outcome checks. A worker
+summary is a report. A unique bound run receipt can complete a workflow
+step. External objectives require evidence on the original schedule, such
+as an owner resolution or a matched incoming reply. Late observations
+update the same record without repeating the action or notification.
+An unresolved report can stay pending indefinitely. Operator feedback
+and specialized project and research checks continue to use their own
+evidence. The default settings retain periodic dispatch and legacy
+verification behavior.

@@ -12,6 +12,7 @@ with a reason; a blocked task with a reason is a Hermes failure too.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -21,7 +22,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from colonymind.initiatives.models import StoredInitiative
 from colonymind.util.temporal import now_utc
 
-from . import goal_continuity, project_execution, research_plan, research_replication, research_review
+from . import goal_continuity, objective_evidence, project_execution, research_plan, research_replication, research_review
 from .answers import EXPLICIT, PATHS as ANSWER_PATHS
 from .rank import CHECK_IN_TYPES, OUTREACH_ANSWER, OUTREACH_TOPIC, OUTREACH_TYPES
 
@@ -183,7 +184,8 @@ class Autobiography:
 
 
 def evaluate_check(check: Any, *, commitments: Any = None, followups: Any = None,
-                   summary: str = "", result: Any = None, steps_done: int | None = None) -> Optional[bool]:
+                   summary: str = "", result: Any = None, steps_done: int | None = None,
+                   now: datetime | None = None, subject: StoredInitiative | None = None) -> Optional[bool]:
     """A deterministic check over state the mind can observe without tools.
 
     Returns True or False when the check ran, None when it cannot run (an
@@ -194,11 +196,13 @@ def evaluate_check(check: Any, *, commitments: Any = None, followups: Any = None
     if isinstance(check, str):
         try:
             check = json.loads(check)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
     if not isinstance(check, dict):
         return None
     kind = str(check.get("kind") or "")
+    if kind in objective_evidence.EXTERNAL and objective_evidence.enabled():
+        return objective_evidence.external(check, commitments, followups, now or now_utc(), subject)
     if kind == "commitment_resolved":
         if commitments is None or not check.get("commitment_id"):
             return None
@@ -221,6 +225,8 @@ def evaluate_check(check: Any, *, commitments: Any = None, followups: Any = None
         field = str(check.get("field") or "")
         if not field:
             return None
+        if objective_evidence.enabled():
+            return objective_evidence.populated(field, summary, result)
         if isinstance(result, dict) and field in result:
             return bool(result[field])
         text = summary or ""
@@ -228,6 +234,9 @@ def evaluate_check(check: Any, *, commitments: Any = None, followups: Any = None
     if kind == "steps_done":
         if steps_done is None:
             return None
+        if objective_evidence.enabled():
+            count = check.get("count", 1)
+            return type(count) is int and 0 < count <= steps_done
         try:
             return int(steps_done) >= int(check.get("count") or 1)
         except (TypeError, ValueError):
@@ -301,6 +310,7 @@ class Outcomes:
         self.on_breaker_trip = None  # callable(cls, state) set by the tick
         self.on_settled = None       # callable(row, outcome, check_result) set by the tick: concerns and satiation
         self.on_blocked = None       # callable(row) set by the tick: a blocked task's report to whom it is owed
+        self._recheck_after = ""
         self.upgrade()
 
     # -- the release's one-time steps --------------------------------------------------------
@@ -379,6 +389,10 @@ class Outcomes:
             updates["hermes_ref"] = hermes_ref
             updates["hermes_kind"] = row.hermes_kind if row.hermes_kind not in {None, "none"} else \
                 ("message" if row.kind == "message" else "kanban")
+        if (objective_evidence.enabled() and by == "body" and row.kind == "task"
+                and row.hermes_ref and updates and not (row.context or {}).get(research_replication.ROLE)):
+            # A final report or replay cannot substitute a different task's receipt.
+            return row
         if row.hermes_ref and project_execution.protected(row):
             if updates and by == "body" and row.outcome not in TERMINAL_OUTCOMES:
                 logger.warning("ignored mismatched project receipt for %s", row.id)
@@ -447,7 +461,7 @@ class Outcomes:
                 details: Mapping[str, Any] | None = None, guard: Any = None) -> Optional[StoredInitiative]:
         now = self.clock()
         check_result = evaluate_check(row.success_check, commitments=self.commitments, followups=self.followups,
-                                      summary=summary, result=result) if row.success_check else None
+                                      summary=summary, result=result, now=now, subject=row) if row.success_check else None
         context = row.context if isinstance(row.context, dict) else {}
         review = None
         worker_summary = summary
@@ -465,6 +479,11 @@ class Outcomes:
             if outcome == "done":
                 previous = [step for step in self.store.goal_steps(row.parent_goal_id) if step.id != row.id]
                 receipt = updates.get("hermes_ref", row.hermes_ref)
+                if (objective_evidence.enabled() and context.get(research_replication.ROLE)
+                        and row.hermes_ref and receipt != row.hermes_ref):
+                    # Let the existing replica review reject the swapped reference, preserving the genuine one.
+                    updates.pop("hermes_ref", None)
+                    updates.pop("hermes_kind", None)
                 # A previously dispatched check can return after a correction to a predecessor.
                 if research_plan.replica(context) and not goal_continuity.supported(
                         self.store, self.store.get(row.parent_goal_id)):
@@ -487,6 +506,9 @@ class Outcomes:
         vouched = by != "body" and verified in {"owner", "check"}
         if vouched and verified == "check" and outcome == "done" and row.success_check:
             check_result = True
+        assessment = None
+        if objective_evidence.enabled() and outcome == "done" and row.kind in {"task", "goal"}:
+            assessment = objective_evidence.assess(row, check_result, now, owner=vouched and verified == "owner")
         unmet = outcome == "done" and check_result is False and not vouched
         if unmet:
             outcome = "failed"
@@ -508,6 +530,8 @@ class Outcomes:
         status = {"done": "done", "failed": "failed", "expired": "expired", "denied": "cancelled",
                   "cancelled": "cancelled", "uncertain": "uncertain"}[outcome]
         metadata = dict(row.result_metadata or {})
+        if assessment:
+            metadata["objective"] = assessment
         if project_check:
             metadata[project_execution.TYPE] = project_check
         if review is not None:
@@ -596,6 +620,34 @@ class Outcomes:
                 logger.warning("settle hook failed for %s (%s)", updated.id, type(error).__name__)
         return updated
 
+    async def recheck(self, now: datetime) -> int:
+        """Attach late evidence to the same report, without replaying settlement or delivery."""
+        if not objective_evidence.enabled():
+            return 0
+        rows, self._recheck_after = objective_evidence.waiting(self.store, self._recheck_after)
+        changed = 0
+        for row in rows:
+            check = objective_evidence.spec(row.success_check)
+            basis = str(check.get("kind") or "")
+            if (not objective_evidence.pending(row) or basis not in objective_evidence.EXTERNAL
+                    or basis != row.result_metadata["objective"].get("basis")):
+                continue
+            try:
+                passed = await asyncio.to_thread(objective_evidence.external, check, self.commitments,
+                                                 self.followups, now, row)
+            except Exception as exc:
+                logger.warning("verification deferred for %s (%s)", row.id, type(exc).__name__)
+                continue
+            if passed is None or self.store.get(row.id) != row:
+                continue  # The source is still open or the owner rated the task during the read.
+            proof = objective_evidence.assess(row, passed, now, owner=False)
+            metadata = {**row.result_metadata, "objective": proof, "check": {"passed": passed, "at": now.isoformat()}}
+            updated = self.store.transition(row.id, row.status, action="objective_" + proof["assessment"],
+                                            at=now, verified="check", result_metadata=metadata, details=proof)
+            self._resolve_expectation(updated, "done", passed)
+            changed += 1
+        return changed
+
     # -- owner verdicts ---------------------------------------------------------------
 
     def rate(self, intention_id: str, verdict: str, *, by: str = "owner") -> Optional[StoredInitiative]:
@@ -608,8 +660,14 @@ class Outcomes:
         if row is None or not row.kind:
             return None
         updates: Dict[str, Any] = {"verdict": verdict}
-        if verdict in {"useful", "not_useful", "wrong"} and row.outcome in TERMINAL_OUTCOMES:
+        if (verdict in {"useful", "not_useful", "wrong"} and row.outcome in TERMINAL_OUTCOMES
+                and (by == "owner" or not objective_evidence.enabled())):
             updates["verified"] = "owner"
+            if by == "owner" and "objective" in (row.result_metadata or {}):
+                proof = objective_evidence.assess(row, None, self.clock(), owner=True)
+                if verdict != "useful":
+                    proof["assessment"] = "contradicted"
+                updates["result_metadata"] = {**row.result_metadata, "objective": proof}
         updated = self.store.transition(row.id, row.status, action="rated", details={"verdict": verdict, "by": by},
                                         at=self.clock(), **updates)
         self._feedback(updated, verdict)
@@ -657,6 +715,8 @@ class Outcomes:
         if row is None or self.expectations is None or not row.expectation_id:
             return
         if outcome == "done":
+            if objective_evidence.pending(row) and row.source_type in {"commitment", "reply_wait"}:
+                return
             verdict = "miss" if check_result is False else "hit"
         elif outcome in {"failed", "expired", "denied", "cancelled"}:
             verdict = "miss"
@@ -723,11 +783,15 @@ class Outcomes:
     @classmethod
     def _finding(cls, row: StoredInitiative, summary: str) -> str:
         text = " ".join(str(summary).split())[:FINDING_CHARS]
+        if objective_evidence.pending(row):
+            return f"An unverified report about {cls._topic(row)}: {text}"
         return f"What I learned about {cls._topic(row)}: {text}"
 
     @staticmethod
     def _result(row: StoredInitiative, summary: str) -> str:
         text = " ".join(str(summary).split())[:RESULT_CHARS]
+        if objective_evidence.pending(row):
+            return f"Unverified task report for '{Autobiography.name(row)}': {text}"
         return f"What my task '{Autobiography.name(row)}' came to ({row.outcome}): {text}"
 
     def _lineage(self, row: StoredInitiative) -> Optional[Sequence[str]]:
@@ -749,7 +813,9 @@ class Outcomes:
             text += f". Report assessment: {review['assessment']}"
         elif row.result:
             text += f": {str(row.result)[:300]}"
-        if review and check_result is True:
+        if objective_evidence.pending(row):
+            text += ". Worker report only. The objective remains unverified."
+        elif review and check_result is True:
             text += ". The check covered report structure only."
         elif check_result is True:
             text += ". The check confirmed it."

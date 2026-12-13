@@ -44,6 +44,8 @@ from . import (ask_origin, audit, drives as drive_functions, gate as gate_functi
 from . import agenda, goal_continuity, research_plan, research_review, trials
 from .affect import SECTION_CHARS, Affect
 from .deadlines import Deadlines
+from .recovery import DispatchRecovery
+from . import objective_evidence
 from .authority import (
     ALLOW_LEVELS, Authority, CLASSES, CRON_JOB, CRON_PENDING, FLOOR_EFFECT, GRANT_CONFIRM, GRANT_KEY, GRANT_REVOKED,
     GRANTS_CHANGED, GRANTS_FINGERPRINT, LEVELS, LINEAGE, MAY_CONTACT, REACH, Effect, Grant, Policy, Verdict, ask_expiry,
@@ -441,6 +443,7 @@ class Mind:
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
         self.deadlines = Deadlines(commitments)
+        self.recovery = DispatchRecovery(self.store, self.deadlines, WORKER_PROFILE)
         self._eligible_deadlines: set[str] = set()
         self._running = False
         self._task: Optional[asyncio.Task] = None
@@ -728,6 +731,8 @@ class Mind:
                 self._drain_capture(force), self._await_appraisals(force))
             await self.ideas.tick(now)
             # Commitments only: the store takes its own lock and opens a connection per call, so a worker may run it.
+            if objective_evidence.enabled():
+                summary["objectives_rechecked"] = await self.outcomes.recheck(now)
             summary["overdue_flipped"] = await asyncio.to_thread(self._flip_overdue, now)
             summary["check_ins_scored"] = await self._score_check_ins(now)
             summary["outreach_scored"] = self._score_outreach(now)
@@ -749,6 +754,9 @@ class Mind:
             asks = self.store.intentions(status=["asked"], limit=200)
             summary["ask_messages"] = await self._deliver_asks(asks, now)
             summary["full_asks_resent"] = self.outbox.refresh_full_views(asks)
+            summary["recovered_dispatches"] = await self.recovery.due(now, self._blocked)
+            if summary["recovered_dispatches"]:
+                self.store.readiness.publish()
             self.trials.schedule(now, summary)
             return summary
 
@@ -3158,6 +3166,11 @@ class Mind:
             self._outreach_settled(row, outcome, now)
         if outcome in {"done", "failed"}:
             self._report_task(row, outcome)
+        if outcome == "done" and row.source_type in {"commitment", "reply_wait"} and objective_evidence.pending(row):
+            # Retain the existing action key without crediting success or dispatching a second worker.
+            if concern is not None:
+                self.concerns.drop(concern.id, note="awaiting verification", now=now)
+            return
         if outcome == "done":
             self._close_commitment(row)
             if concern is not None:
@@ -3239,11 +3252,14 @@ class Mind:
         description = str(record.get("description") or row.description or "").strip()
         head = {"done": f"Done: {description}.", "failed": f"I could not finish: {description}.",
                 "blocked": f"I am stuck on: {description}."}[outcome]
-        detail = " ".join(str(row.result or row.failed_reason or "").split())
+        pending = outcome == "done" and objective_evidence.pending(row)
+        if pending:
+            head = f"A worker reported finishing {description}. The result is awaiting verification."
+        detail = "" if pending else " ".join(str(row.result or row.failed_reason or "").split())
         if len(detail) > TASK_OUTCOME_CHARS:
             detail = detail[: TASK_OUTCOME_CHARS - 1].rstrip() + "…"
         text = f"{head} {detail}".strip()
-        title = f"{outcome}: {description}"[:160]
+        title = (f"Awaiting verification of {description}" if pending else f"{outcome}: {description}")[:160]
         owner = not person or self._is_owner(person)
         candidate = Candidate(
             type=TASK_OUTCOME, drive="duty", kind="message", title=title, dedup_key=key, salience=0.9, cost=0.05,
@@ -3291,6 +3307,8 @@ class Mind:
         """The body's report of a done intention is what settles its commitment. The dispatched
         worker cannot mark the row fulfilled itself (the plugin guard blocks that), so the
         resolution names the body and the intention, never the worker's own word."""
+        if objective_evidence.pending(row):
+            return
         check = row.success_check
         if isinstance(check, str):
             try:
@@ -4053,10 +4071,10 @@ class Mind:
         self.last_pull_at = now
         if not self.enabled:
             return []
-        rows = self.store.intentions(status=["approved"], kind=["task"], limit=200)
+        rows = self.recovery.page(now)
         payloads = []
         for row in sorted(rows, key=lambda item: item.created_at):
-            if self._blocked(row):
+            if self._blocked(row) or (row.expires_at and row.expires_at <= now):
                 continue
             if row.type == "commitment_overdue" and self.deadlines.reserved(row.source_id, now):
                 continue
@@ -4241,7 +4259,7 @@ class Mind:
     OBSERVATION_LISTS = (("stale_tasks", "stale_task"), ("blocked_tasks", "blocked_task"), ("goals", "goal"),
                          ("mind_tasks", "mind_task"))
 
-    def observe(self, payload: Any) -> Dict[str, Any]:
+    def observe(self, payload: Any, *, board_evidence: bool = True) -> Dict[str, Any]:
         """Board observations from the body: stale owner tasks, blocked tasks, goals, the mind's tasks.
 
         The body posts ``{observed_at, board, body, counts, stale_tasks, blocked_tasks,
@@ -4273,6 +4291,8 @@ class Mind:
                 grouped.setdefault(str(item.get("kind") or "other"), []).append(item)
         self.observations = grouped
         self.observed_at = self.clock()
+        if board_evidence and self.enabled:
+            self.recovery.reconcile(payload, self.observed_at, self._blocked)
         self.last_pull_at = self.observed_at
         self._wake.set()
         return {"accepted": sum(len(v) for v in grouped.values()), "kinds": sorted(grouped)}
@@ -6663,6 +6683,9 @@ class Mind:
             "dispatched": len(self.store.intentions(status=["dispatched"], limit=500)),
             "ticks": self.ticks,
             "deadline_wakes": self.deadlines.wakes,
+            "dispatch_rebound": self.recovery.rebound,
+            "objective_verification": objective_evidence.enabled(),
+            "dispatch_changes": getattr(getattr(self.store, "readiness", None), "changes", 0),
             "last_deadline_lag_s": self.deadlines.last_lag_s,
             "last_tick": self.last_tick_at.isoformat() if self.last_tick_at else None,
             "last_pull": self.last_pull_at.isoformat() if self.last_pull_at else None,

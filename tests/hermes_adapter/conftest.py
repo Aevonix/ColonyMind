@@ -684,7 +684,10 @@ SENDS = []
 def fake_send(args, **kw):
     SENDS.append(dict(args))
     return json.dumps({"success": True, "platform": "telegram", "message_id": "m-%d" % len(SENDS)})
-import tools.send_message_tool as _smt
+try:
+    import gateway.outbound.send as _smt
+except ModuleNotFoundError:
+    import tools.send_message_tool as _smt
 '''
 
 WORKER_ENV_KEYS = ("HERMES_KANBAN_TASK", "HERMES_PROFILE", "HERMES_KANBAN_WORKSPACE", "TERMINAL_CWD")

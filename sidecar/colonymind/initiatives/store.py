@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .readiness import Readiness
 from .models import AssignmentHistory, InitiativeStatus, StoredInitiative, MIND_TERMINAL_STATUSES, OWNER_KINDS
 from colonymind import recorder
 from colonymind.util.temporal import now_utc
@@ -116,6 +117,7 @@ class InitiativeStore:
         self._backup_path = self._state_dir / "initiatives.db.backup"
         self._dlq_path = self._state_dir / "dead-letter-queue.jsonl"
 
+        self.readiness = Readiness()
         self._db = self._init_db()
 
     def _init_db(self) -> sqlite3.Connection:
@@ -710,10 +712,9 @@ class InitiativeStore:
         """Update initiative fields."""
         if updates.get("kind") in OWNER_KINDS:
             raise ValueError("Owner kinds require the owner-goals store")
-        if self.get(initiative_id) is None:
-            return None
-        if not updates:
-            return self.get(initiative_id)
+        before = self.get(initiative_id)
+        if before is None or not updates:
+            return before
 
         set_parts, params = self._assignments(updates)
 
@@ -726,7 +727,14 @@ class InitiativeStore:
         self._db.execute(query, params)
         self._db.commit()
 
-        return self.get(initiative_id)
+        row = self.get(initiative_id)
+        if updates.get("status") == "approved" and before.status != "approved":
+            self._newly_ready(row)
+        return row
+
+    def _newly_ready(self, row):
+        if row and row.kind in {"task", "message"} and row.status == "approved":
+            self.readiness.publish()
 
     def _assignments(self, updates: Dict[str, Any]) -> Tuple[List[str], List[Any]]:
         """``update``'s SET clause and its parameters (JSON and timestamp columns encoded)."""
@@ -1083,6 +1091,7 @@ class InitiativeStore:
         )
         self._db.commit()
         created = self.get(intention_id)
+        self._newly_ready(created)
         if status in MIND_TERMINAL_STATUSES:
             self.finish_card(created, detail=f"decided_{decision}")
         return created, "created"
@@ -1159,6 +1168,8 @@ class InitiativeStore:
             self._db.rollback()
             raise
         row = self.get(initiative_id)
+        if "approved" not in expect:
+            self._newly_ready(row)
         if status in MIND_TERMINAL_STATUSES and not MIND_TERMINAL_STATUSES.intersection(expect):
             self.finish_card(row, detail=str((details or {}).get("label") or action))
         return row

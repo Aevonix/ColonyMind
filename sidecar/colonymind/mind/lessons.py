@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from colonymind.util.temporal import now_utc, parse_utc as _utc
 
-from . import lesson_match, lesson_outcomes, lesson_queue
+from . import lesson_match, lesson_outcomes, lesson_queue, objective_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -977,6 +977,9 @@ class Lessons:
     def _check_passed(self, row: Any) -> Optional[bool]:
         if check_kind(row) not in EXTERNAL_CHECKS:
             return None
+        if objective_evidence.enabled() and getattr(row, "outcome", None) == "done":
+            if not objective_evidence.confirmed(row):
+                return None
         metadata = getattr(row, "result_metadata", None) or {}
         check = metadata.get("check") if isinstance(metadata, dict) else None
         passed = check.get("passed") if isinstance(check, dict) else None

@@ -600,6 +600,30 @@ async def owner_gate_log(limit: int = 50, since_hours: float = 24.0) -> Dict[str
 
 # -- the body's pull protocol (6.2) -------------------------------------------------------
 
+def _dispatcher(request: Request) -> bool:
+    from colonymind.api.auth import KEY_PRINCIPAL, request_authority
+
+    authority = request_authority(request)
+    return bool(authority.authenticated and authority.principal_id == KEY_PRINCIPAL
+                and authority.credential_id == "api.key" and "manage" in authority.access
+                and authority.scopes is None and "X-ColonyMind-Session" not in request.headers)
+
+
+@router.get("/dispatch-wait")
+async def dispatch_wait(request: Request, since: str = "") -> JSONResponse:
+    """Wait for an opaque change token. Only the service adapter can subscribe.
+
+    A changed token requests a fresh pull. The ordinary routes remain
+    responsible for all decisions, work content and claim transitions.
+    """
+    if not _dispatcher(request):
+        raise HTTPException(403, detail={"code": "dispatcher_required"})
+    if since and (len(since) != 32 or any(c not in "0123456789abcdef" for c in since)):
+        raise HTTPException(400, detail={"code": "invalid_cursor"})
+    token = await _require().store.readiness.wait(since)
+    return JSONResponse({"cursor": token}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/dispatch")
 async def dispatch() -> List[Dict[str, Any]]:
     return _require().dispatch()
@@ -654,9 +678,9 @@ async def outbox_sent(intention_id: str, body: SentBody) -> Dict[str, Any]:
 
 
 @router.post("/observations")
-async def observations(body: Dict[str, Any]) -> Dict[str, Any]:
+async def observations(body: Dict[str, Any], request: Request) -> Dict[str, Any]:
     """The board as the body sees it (docs/HERMES-ADAPTER.md), or the flat ``observations`` list."""
-    return _require().observe(body)
+    return _require().observe(body, board_evidence=_dispatcher(request))
 
 
 def _observer(mind: Any, source: str, request: Request) -> None:

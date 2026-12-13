@@ -35,7 +35,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from . import research_plan
+from . import objective_evidence, research_plan
 from .drives import _utc, failure_signature
 from colonymind.util.temporal import now_utc
 
@@ -628,6 +628,8 @@ def _missed(row: Any, outcome: Optional[str], check_result: Optional[bool]) -> b
 
 def _succeeded(row: Any, check_result: Optional[bool]) -> bool:
     """A success a check confirmed or the owner verified; a bare claim of a check that never ran is not."""
+    if objective_evidence.enabled():
+        return objective_evidence.confirmed(row)
     owner = getattr(row, "verified", None) == "owner"
     context = getattr(row, "context", None)
     if isinstance(context, dict) and context.get("plan_kind") == research_plan.KIND:

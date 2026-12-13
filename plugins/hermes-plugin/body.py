@@ -59,6 +59,7 @@ import weakref
 from typing import Any, Callable, Mapping
 
 from . import capture as capture_module
+from . import dispatch_wake
 from .capture import DM_CHAT_TYPES, SessionMap, TurnOutbox
 from .client import ColonyMindClient, Settings, SidecarUnavailable
 
@@ -149,7 +150,10 @@ def send_message(target: str, text: str) -> dict[str, Any]:
     platform may or may not have delivered, which is ``uncertain``.
     """
     try:
-        from tools.send_message_tool import send_message_tool
+        try:
+            from gateway.outbound.send import send_message_tool
+        except ModuleNotFoundError:
+            from tools.send_message_tool import send_message_tool
         raw = send_message_tool({"action": "send", "target": target, "message": text})
     except Exception as error:
         return {"result": "uncertain", "error": f"{type(error).__name__}: {error}"[:500], "detail": {}}
@@ -183,7 +187,11 @@ def send_owner_notice(message: Mapping[str, Any], target: str, text: str) -> dic
     try:
         from gateway.config import Platform
         from model_tools import _run_async
-        from tools.send_message_tool import _dispatch_on_gateway_loop, _live_adapter
+        try:
+            from gateway.outbound.send import _dispatch_on_gateway_loop
+            from gateway.outbound.senders import _live_adapter
+        except ModuleNotFoundError:
+            from tools.send_message_tool import _dispatch_on_gateway_loop, _live_adapter
         runner, adapter = _live_adapter(Platform("rcs"))
         sender = getattr(adapter, "send_owner_notice", None)
         if not callable(sender):
@@ -363,6 +371,8 @@ class Body:
         self._thread: threading.Thread | None = None
         self._ticks = 0
         self._mind_ticks = 0
+        self._events = None
+        self._advance = None
         self._started_at = time.time()
         self._last_tick_at: float | None = None
         self._last_mind_tick_at: float | None = None
@@ -388,18 +398,31 @@ class Body:
     def wake(self) -> None:
         self._wake.set()
 
-    def on_dispatch_tick(self, **_: Any) -> None:
+    def on_dispatch_tick(self, *, dry_run=False, outcome=None, **_: Any) -> None:
         """``on_kanban_dispatch_tick`` observer: the gateway heartbeat.
 
-        Stock fires it from ``dispatch_once`` in the one process holding the
-        dispatcher lock, so it also tells the body it may write to the board.
+        The hook can run outside the gateway. Check live singleton ownership
+        separately before enabling event dispatch.
         """
+        if dry_run or outcome == "skipped_locked" or os.environ.get("HERMES_KANBAN_TASK"):
+            return
         self._dispatcher = True
-        self.wake()
+        if self._thread is not threading.current_thread():
+            self.wake()
+
+    def _events_allowed(self) -> bool:
+        try:
+            return (not self._stop.is_set() and self.settings.mind().get("dispatch_events") is True
+                    and dispatch_wake.owns_dispatcher())
+        except Exception:
+            return False
 
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
+                if self._dispatcher and self._events is None and self._events_allowed() and self.client.api_key:
+                    self._events = dispatch_wake.DispatchWake(self.client, self._stop, self.wake, self._events_allowed)
+                    self._events.start()
                 pending = self.run_once().get("pending", 0)
             except Exception as error:
                 logger.warning("body tick failed (%s)", type(error).__name__)
@@ -429,6 +452,8 @@ class Body:
             "pid": os.getpid(), "profile": os.environ.get("HERMES_PROFILE") or "default",
             "started_at": _iso(self._started_at), "interval_s": self.interval,
             "ticks": self._ticks, "mind_ticks": self._mind_ticks, "dispatcher": self._dispatcher,
+            "dispatch_events": ({"connected": self._events.connected, "signals": self._events.changes,
+                                 "board_ticks": self._events.board_ticks} if self._events else None),
             "last_tick_at": _iso(self._last_tick_at), "last_mind_tick_at": _iso(self._last_mind_tick_at),
             "last_pull_at": _iso(self._last_pull_at),
             "stale": self._last_mind_tick_at is not None and time.time() - self._last_mind_tick_at > 5 * self.interval,
@@ -461,6 +486,8 @@ class Body:
                   "dispatcher": self._dispatcher}
         if os.environ.get("HERMES_KANBAN_TASK"):
             return result  # workers never dispatch; one writer per gateway
+        if self._events and not dispatch_wake.owns_dispatcher():
+            return result
         if not (self._dispatcher if mind is None else mind):
             # Not the dispatcher owner: capture only, never the board. Hermes caches the skills index per
             # process, so this process still follows the sidecar's skills generation.
@@ -473,6 +500,7 @@ class Body:
 
     def mind_tick(self) -> dict[str, Any]:
         """Dispatch, outbox, reconciliation and observations, each step on its own."""
+        self._advance = None
         self._mind_ticks += 1
         state = self.client.mind_state() or {}
         self.skills_changed(state)
@@ -494,6 +522,9 @@ class Body:
         for name, step in steps:
             try:
                 value = step()
+                if (name == "reconciled" and self._advance and self._events_allowed() and not paused()
+                        and dispatch_wake.advance_board(*self._advance)):
+                    self._events.board_ticks += 1
             except SidecarUnavailable:
                 logger.debug("mind %s skipped: sidecar unreachable", name)
                 continue
@@ -540,8 +571,14 @@ class Body:
         if not items:
             return 0
         created = 0
+        fast = self._events and self._events_allowed()
         kb, conn = _kanban()
         try:
+            board = kb.get_current_board() if fast else None
+            if board and Path(conn.execute("PRAGMA database_list").fetchone()[2]).resolve() != Path(
+                    kb.kanban_db_path(board)).resolve():
+                board = None
+            confirmed = False
             # Stock's key lookup ignores archived tasks. A task created here, archived before its
             # ack landed (the body died in between), must settle its intention, not be recreated.
             live: set[str] = set()
@@ -559,6 +596,8 @@ class Body:
                     continue  # messages and notices travel through the outbox; a goal owns no Hermes object
                 intention_id = str(item["id"])
                 key = self._key(intention_id, item)
+                if self._events and (not dispatch_wake.owns_dispatcher() or paused() or self._stop.is_set()):
+                    return created
                 predecessor = archived.get(key) if key not in live else None
                 if predecessor is not None:
                     task, task_id = predecessor, predecessor.id
@@ -571,12 +610,21 @@ class Body:
                     "status": task.status if task else None, "bound_at": _iso(time.time())})
                 if not ack.is_success and ack.status_code != 404:
                     logger.warning("bound ack for %s answered HTTP %s", intention_id, ack.status_code)
+                if board and key not in live and predecessor is None:
+                    if dispatch_wake.confirmed_binding(ack, intention_id, task, key):
+                        confirmed = True
+                    else:
+                        # One uncertain binding defers the whole board. Reconcile
+                        # withdrawn rows before any sibling can advance a pass.
+                        board = None
                 if predecessor is not None:
                     self._report(kb, conn, predecessor, intention_id)  # settled as cancelled, now
                     logger.info("bound %s to its archived task %s instead of a new one", intention_id, task_id)
                 created += 1
         finally:
             conn.close()
+        if board and confirmed:
+            self._advance = (kb, board)
         return created
 
     @staticmethod
@@ -906,7 +954,7 @@ class Body:
                 }
                 if key.startswith(MIND_KEY_PREFIX):
                     run = kb.latest_run(conn, task.id)
-                    mine.append({**entry, "intention_id": key[len(MIND_KEY_PREFIX):],
+                    mine.append({**entry, "idempotency_key": key, "intention_id": key[len(MIND_KEY_PREFIX):],
                                  "run": {"id": run.id, "outcome": run.outcome, "ended_at": _iso(run.ended_at)} if run else None})
                     continue
                 if task.goal_mode:

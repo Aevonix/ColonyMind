@@ -53,6 +53,9 @@ def _receipt(row, *, due, event, now):
         return _UNKNOWN
     status = row["status"]
     if status in {"sent", "done"} and row["outcome"] == "done" and row["verified"] in {"check", "owner"}:
+        # A check can also contradict a previously successful worker report.
+        if row["assessment"] not in (None, "confirmed") or row["verdict"] in ("wrong", "not_useful", "dismissed"):
+            return _UNKNOWN
         completed = parse_utc_timestamp(row["completed_at"])
         if completed and created <= completed <= now:
             return "settled", _stamp(completed)
@@ -104,6 +107,8 @@ def _evidence(db, mind, item, due, warning, now):
     for key in (candidate.dedup_key, *drives.former_keys(candidate)):
         rows = db.execute("""
             SELECT status, outcome, verified, created_at, due_at, expires_at, completed_at, failed_at, cancelled_at,
+                   verdict, CASE WHEN json_valid(result_metadata)
+                     THEN json_extract(result_metadata, '$.objective.assessment') END AS assessment,
                    hermes_kind, coalesce(hermes_ref, '')<>'' AS bound,
                    (SELECT h.timestamp FROM assignment_history h WHERE h.initiative_id=i.id
                       AND h.action=CASE WHEN i.status IN ('sending', 'sent') THEN i.status ELSE 'bound' END

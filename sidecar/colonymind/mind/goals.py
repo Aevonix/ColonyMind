@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from colonymind.initiatives.models import MIND_ACTIVE_STATUSES, StoredInitiative
 
-from . import goal_continuity, research_plan, research_review
+from . import goal_continuity, objective_evidence, research_plan, research_review
 from .drives import slug
 from .rank import Candidate
 from colonymind.util.temporal import now_utc
@@ -99,7 +99,10 @@ class Goals:
         return None
 
     def steps_done(self, goal: StoredInitiative) -> List[StoredInitiative]:
-        return [row for row in self.steps(goal) if row.outcome == "done"]
+        steps = self.steps(goal)
+        if objective_evidence.enabled() and not research_plan.sequential(plan_of(goal)):
+            return objective_evidence.completed(steps)
+        return [row for row in steps if row.outcome == "done"]
 
     def summaries(self, goal: StoredInitiative) -> List[str]:
         return [str(row.result or row.description)[:300] for row in self.steps_done(goal)]
@@ -120,7 +123,12 @@ class Goals:
         if research_plan.sequential(plan):
             return research_plan.progress(plan, self.steps(goal))
         done, tries = set(), {}
-        for row in self.planned_steps(goal):
+        planned = self.planned_steps(goal)
+        if objective_evidence.enabled():
+            accepted = {row.id for row in objective_evidence.completed(planned)}
+            if any(row.outcome == "done" and row.id not in accepted for row in planned):
+                return None  # Neither relay an unsupported result nor retry its potentially completed effect.
+        for row in planned:
             if refused(row):
                 return None
             index = _plan_index(row)
@@ -134,6 +142,12 @@ class Goals:
         """Recheck dependencies at dispatch, including a correction after approval."""
         plan = plan_of(goal)
         if not research_plan.sequential(plan):
+            index = _plan_index(row)
+            if objective_evidence.enabled() and plan and index is not None:
+                prior = [item for item in self.planned_steps(goal) if item.id != row.id]
+                accepted = {_plan_index(item) for item in objective_evidence.completed(prior)}
+                return (0 <= index < len(plan) and row.verdict not in objective_evidence.NEGATIVE
+                        and set(range(index)).issubset(accepted))
             return True
         horizon = goal.due_at or goal.expires_at
         if row.verdict in research_review.NEGATIVE or (horizon is not None and horizon <= now):
@@ -258,6 +272,12 @@ class Goals:
         else:
             steps_done = self.steps_done(goal)
         latest = steps_done[-1] if steps_done else None
+        if objective_evidence.enabled():
+            kind = str(objective_evidence.spec(goal.success_check).get("kind") or "")
+            if kind in objective_evidence.EXTERNAL:
+                return evaluate(goal.success_check, subject=goal, now=self.clock())
+            if kind == "result_field" and (not latest or not objective_evidence.confirmed(latest)):
+                return None
         return evaluate(goal.success_check, summary=str(latest.result or "") if latest else "",
                         result=(latest.result_metadata or {}).get("result") if latest else None,
                         steps_done=len(steps_done))
@@ -300,7 +320,9 @@ class Goals:
                if goal_continuity.enabled() or context.get(goal_continuity.FIELD) else {}),
             "id": goal.id, "title": goal.description, "drive": goal.drive, "status": goal.status,
             "topic": context.get("topic"), "description": context.get("description"),
-            "steps_done": len(review["accepted"]) if review else sum(row.outcome == "done" for row in steps),
+            "steps_done": len(review["accepted"]) if review else (
+                len(objective_evidence.completed(steps)) if objective_evidence.enabled()
+                else sum(row.outcome == "done" for row in steps)),
             "steps": len([row for row in steps if row.status != "dropped"]),
             "tasks": int(context.get("tasks") or DEFAULT_TASKS),
             "horizon": (goal.due_at or goal.expires_at).isoformat() if (goal.due_at or goal.expires_at) else None,

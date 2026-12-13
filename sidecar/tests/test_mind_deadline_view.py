@@ -316,3 +316,15 @@ def test_outbox_send_is_visible_without_claiming_work_was_verified(mind):
     assert deadline_view.snapshot(mind)["overdue"][0]["receipt"] == "unknown"
     mind.store.update(ident, completed_at=NOW, hermes_ref=None)
     assert deadline_view.snapshot(mind)["overdue"][0]["receipt"] == "unknown"
+
+
+@pytest.mark.parametrize("assessment, verdict", [
+    ("contradicted", None), ("missing", None), ("reported", None), ("confirmed", "wrong"),
+])
+def test_negative_or_incomplete_check_is_never_settled(mind, assessment, verdict):
+    ident = _issued(mind, _add(mind, -5))
+    mind.store.transition(ident, "done", action="outcome_done", outcome="done", verified="check",
+                          at=NOW, completed_at=NOW, verdict=verdict,
+                          result_metadata={"objective": {"assessment": assessment}})
+    view = deadline_view.snapshot(mind)
+    assert view["overdue"][0]["receipt"] == "unknown"
