@@ -759,17 +759,20 @@ def test_a_null_heads_up_in_an_updates_metadata_is_not_a_removal(tmp_path):
     """A model that fills the metadata object with nulls on a reschedule states nothing: the
     recorded heads-up keeps its lead and moves with the deadline, as it does for null or {}."""
     cstore = CommitmentStore(db_path=tmp_path / "c.db")
-    due = _iso(hours=1)
+    # All three resets must restore exactly the same lead, even across a wall-clock second.
+    deadline = _now() + timedelta(hours=1)
+    due = deadline.isoformat()
+    warning = (deadline - timedelta(minutes=10)).isoformat()
     row = cstore.create(person_id=PERSON, description="Send Kim the invoice", due_at=due,
-                        metadata={"heads_up_at": _iso(minutes=50)})
+                        metadata={"heads_up_at": warning})
     for stated in ({"heads_up_at": None}, {"heads_up_at": None, "lead_minutes": None}, {}):
-        moved = _iso(days=1, hours=1)
+        moved = (deadline + timedelta(days=1)).isoformat()
         record_items([_item("Send Kim the invoice", action="reschedule", target=1, due_at=moved, metadata=stated)],
                      person_id=PERSON, commitment_store=cstore, existing=_open(cstore), rejections=[])
         after = cstore.get(row["id"])
         assert after["due_at"] == moved
         assert heads_up_at(after) == datetime.fromisoformat(moved) - timedelta(minutes=10), stated
-        cstore.update(row["id"], due_at=due, metadata={"heads_up_at": _iso(minutes=50)})
+        cstore.update(row["id"], due_at=due, metadata={"heads_up_at": warning})
 
 
 def test_a_deadline_pulled_in_past_its_warning_time_keeps_the_heads_up_and_fires_it_now(tmp_path):
