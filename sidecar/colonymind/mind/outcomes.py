@@ -344,7 +344,7 @@ class Outcomes:
     def record(self, intention_id: str, *, status: str, outcome: str | None = None, final: bool | None = None,
                hermes_ref: str | None = None, summary: str = "", error: str | None = None,
                verified: str | None = None, result: Any = None, run: Any = None,
-               by: str = "body", implicit_verdict: bool = True,
+               by: str = "body", implicit_verdict: bool = True, block_kind: str | None = None,
                details: Mapping[str, Any] | None = None, guard: Any = None) -> Optional[StoredInitiative]:
         """Apply one body report. Idempotent: a terminal row is left as it is. ``details`` join the settling
         history row (the owner's answer that settled an ask: its path and reader, ``Mind.read_answer``).
@@ -413,6 +413,23 @@ class Outcomes:
             reason = _reason(summary, error)
             if reason:
                 updates.update(verified="hermes_failure", failed_reason=reason[:2000])
+            if row.type == project_execution.TYPE:
+                # Advisory only. A subsequent report replaces the hint, even when untyped.
+                metadata = dict(row.result_metadata or {})
+                previous = metadata.get(project_execution.TYPE, {})
+                if isinstance(previous, dict) and "input_request" in previous:
+                    metadata.pop(project_execution.TYPE)
+                    updates["result_metadata"] = metadata
+                if (by == "body" and status == outcome == "blocked" and final is True
+                        and block_kind == "needs_input" and not error and not verified and result is None
+                        and isinstance(run, dict) and run.get("status") == run.get("outcome") == "blocked"
+                        and type(run.get("id")) is int and run["id"] > 0
+                        and isinstance(run.get("ended_at"), str) and run["ended_at"].strip()
+                        and row.status == "dispatched" and row.hermes_kind == "kanban"
+                        and row.hermes_ref and row.hermes_ref == hermes_ref
+                        and isinstance(summary, str) and summary.strip() and len(summary) <= 4000):
+                    metadata[project_execution.TYPE] = project_execution.input_marker(row, summary)
+                    updates["result_metadata"] = metadata
             updated = self.store.update(intention_id, outcome="blocked", result=summary or error or row.result,
                                         **updates)
             if callable(self.on_blocked) and updated is not None:

@@ -580,7 +580,8 @@ async def outcome(body: OutcomeBody) -> Dict[str, Any]:
     report = getattr(mind, "report", None) or mind.outcomes.record
     return _entry(report(
         body.id, status=body.status, outcome=body.outcome, final=body.final, hermes_ref=body.hermes_ref,
-        summary=body.summary or "", error=body.error, verified=body.verified, result=body.result, run=body.run))
+        summary=body.summary or "", error=body.error, verified=body.verified, result=body.result, run=body.run,
+        block_kind=body.block_kind if body.hermes_kind == "kanban" else None))
 
 
 @router.get("/outbox")

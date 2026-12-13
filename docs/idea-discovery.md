@@ -224,6 +224,11 @@ the corresponding drafts exactly. Source excerpts must still pass all
 attribution checks. The original report stays intact. This allowance
 applies only to a hold, never to an approval or request for more work.
 
+When a verified board report marks a draft as needing input, the
+owner card can identify the draft and source label even if the other
+worker has already stopped. The board retains the reason. This cue
+does not establish that a fact is missing or authorize a new operation.
+
 The checker validates exact quotations, dependencies and distinct task
 receipts. The reviewer may use the same underlying model and evidence as
 the workers. An accepted review can still contain an error.

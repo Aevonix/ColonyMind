@@ -340,6 +340,46 @@ def current(ideas, task, now):
     return bool(_current(ideas, task, now))
 
 
+def input_marker(task, summary):
+    """Bind the board's input request to this task and report without copying its text."""
+    from .ideas import digest
+
+    return {"input_request": digest([task.id, task.hermes_ref, task.context, summary])}
+
+
+def _input_request(ideas, plan, steps, index, task):
+    """Identify the blocked draft even if a parallel sibling has since failed its check."""
+    from .ideas import digest
+
+    kind, target = steps[index]
+    now = ideas.mind.clock()
+    if (kind == sequence.REVIEW or task.type != TYPE or task.source_id != plan.id or task.source_type != plan.type
+            or task.entity_id != ideas.owner or task.status != "dispatched" or task.outcome != "blocked"
+            or task.expires_at != plan.expires_at or task.expires_at <= now
+            or not task.assigned_at or not task.hermes_ref or repair.reused(plan, task.hermes_ref)
+            or task.hermes_ref == plan.hermes_ref or not task.result
+            or (task.result_metadata or {}).get(TYPE) != input_marker(task, task.result)):
+        return False
+    stage = _current(ideas, task, now)
+    if stage:
+        return task.hermes_ref not in stage[1].receipts
+    # A blocked sibling makes a later completion stale. That failure cannot unlock
+    # further work, but it should not hide the earlier request on the owner card.
+    if not sequence.independent(steps):
+        return False
+    other = ideas.store.get_by_dedup_key(key(plan.id, 1 - index))
+    tools = digest(sorted(ideas.mind.policy.worker_toolsets))
+    return (other and other.status == "failed" and other.type == TYPE and other.source_id == plan.id
+            and other.entity_id == ideas.owner and other.verdict not in NEGATIVE
+            and other.hermes_ref and other.hermes_ref not in {task.hermes_ref, plan.hermes_ref}
+            and (other.result_metadata or {}).get(TYPE, {}).get("assessment") == "stale"
+            and enabled() and ideas.mind.enabled and ideas.mind.level == "trusted"
+            and ideas.mind.drive_weights.get("duty", 1) > 0 and _request(plan, now) == steps
+            and task.context[TYPE] == _binding(plan, kind, target, tools, [])
+            and other.context[TYPE] == _binding(plan, *steps[1 - index], tools, [])
+            and _payload(ideas, plan, now, steps) is not None)
+
+
 def packet(ideas, plan):
     """Include the supported deliverable on its original private card only."""
     from .ideas import digest
@@ -357,13 +397,22 @@ def packet(ideas, plan):
         idea = fresh.context["idea"]
         if idea != plan.context["idea"] or digest(ideas.open(idea["private"])) != idea["revision"]:
             return text
-        if len(steps) > 1:
-            for i, (kind, _) in enumerate(steps):
-                stage = ideas.store.get_by_dedup_key(key(plan.id, i))
-                if not stage or stage.verdict in NEGATIVE:
-                    return text
-                if stage.outcome in {"blocked", "failed"}:
-                    return sequence.blocker(text, kind)
+        blocker = None
+        for i, (kind, target) in enumerate(steps):
+            stage = ideas.store.get_by_dedup_key(key(plan.id, i))
+            if not stage or stage.verdict in NEGATIVE:
+                return sequence.blocker(text, blocker) if blocker else text
+            if stage.outcome in {"blocked", "failed"}:
+                if _input_request(ideas, fresh, steps, i, stage):
+                    return (f"{text}\n\nThe board requests input for the private {kind.replace('_', ' ')} "
+                            f"({target}). Check the reason on the blocked task before using the work.")
+                if not blocker or stage.outcome == "blocked":
+                    blocker = kind
+                if (i or not sequence.independent(steps)
+                        or (stage.result_metadata or {}).get(TYPE, {}).get("assessment") != "stale"):
+                    break
+        if blocker:
+            return sequence.blocker(text, blocker) if len(steps) > 1 else text
         # A later worker policy change prevents new dispatch but cannot rewrite a completed report.
         first = ideas.store.get_by_dedup_key(key(plan.id))
         if not first:
