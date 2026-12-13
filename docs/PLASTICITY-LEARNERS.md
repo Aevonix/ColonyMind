@@ -1,5 +1,16 @@
 # Plasticity learners
 
+## Comparing forecasts with shuffled labels
+
+Action success, salience and the two reply timing learners compare candidate
+loss with several time-shuffled controls. For each held-out example they
+subtract the candidate loss from each control loss, then average those
+differences across seeds. The one-sided 95 percent lower bound uses the
+examples as its observations. It must be positive to pass specificity.
+Identical predictions yield an exact tie even when averaging repeated
+floating-point losses would round up. The checks for improvement over the
+anchor and retention against the previous model still apply.
+
 ## Service health (`service_health`)
 
 The CPU service-health learner reads the instance's `usage.db` every five minutes. For each client and endpoint

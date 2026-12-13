@@ -29,7 +29,7 @@ from ...mind.learned import FactorSpec, register
 from .. import _io, builds
 from ..admission import Admission
 from ..budgets import Budget, BudgetCheck
-from ..gates import Check, GateReport, Item, Z95
+from ..gates import Check, GateReport, Item, Z95, mean_gain_lower, paired_control_gains
 from ..locking import on_busy
 from ..nightly import register_factory
 from ..numeric import NumericLearner, moment
@@ -409,17 +409,13 @@ class Driver(Cycle):
             controls = np.array(controls)
             loss, baseline = (predicted - truth) ** 2, (ANCHOR - truth) ** 2
 
-            def lower(delta):
-                return float(delta.mean() - Z95 * delta.std(ddof=1) / math.sqrt(len(delta)))
-
-            self.metrics = {'brier': float(loss.mean()), 'brier_gain_lower': lower(baseline - loss),
-                'shuffled_gain_lower': lower(baseline - controls.mean(axis=0)) - Z95 *
+            self.metrics = {'brier': float(loss.mean()), 'brier_gain_lower': mean_gain_lower(baseline - loss),
+                'shuffled_gain_lower': mean_gain_lower(baseline - controls.mean(axis=0)) - Z95 *
                     float(controls.mean(axis=1).std(ddof=1)) / math.sqrt(len(controls))}
             checks.extend([Check('retention', self.metrics['brier_gain_lower'] > 0
-                                  and lower((previous - truth) ** 2 - loss) >= -1e-12,
+                                  and mean_gain_lower((previous - truth) ** 2 - loss) >= -1e-12,
                                   'paired Brier gain against .7 and previous closure'),
-                           # Pair before averaging so identical predictions give exactly zero gain.
-                           Check('specificity', lower((controls - loss).mean(axis=0)) > 0,
+                           Check('specificity', mean_gain_lower(paired_control_gains(controls, loss)) > 0,
                                  'paired Brier gain against time-shuffled targets')])
             agree = np.allclose(self.learner.predict(self.store.revisions.state(closure), states)[:, 0],
                                 predicted, rtol=1e-6)

@@ -32,7 +32,7 @@ from ...util.temporal import parse_utc
 from .. import _io, builds
 from ..admission import Admission
 from ..budgets import Budget, BudgetCheck
-from ..gates import Check, GateReport, Item, Z95
+from ..gates import Check, GateReport, Item, Z95, mean_gain_lower, paired_control_gains
 from ..locking import on_busy
 from ..nightly import register_factory
 from ..numeric import NumericLearner, moment
@@ -385,15 +385,13 @@ class Driver(Cycle):
             controls = np.array(controls)
             control_loss, loss = controls.mean(axis=0), (predicted - truth) ** 2
 
-            def lower(delta):
-                return float(delta.mean() - Z95 * delta.std(ddof=1) / math.sqrt(len(delta)))
-
-            self.metrics = {'brier': float(loss.mean()), 'brier_gain_lower': lower(.25 - loss),
-                'shuffled_gain_lower': lower(.25 - control_loss) - Z95 *
+            self.metrics = {'brier': float(loss.mean()), 'brier_gain_lower': mean_gain_lower(.25 - loss),
+                'shuffled_gain_lower': mean_gain_lower(.25 - control_loss) - Z95 *
                     float(controls.mean(axis=1).std(ddof=1)) / math.sqrt(len(controls))}
             checks.extend([Check('retention', self.metrics['brier_gain_lower'] > 0
-                and lower((previous - truth) ** 2 - loss) >= -1e-12, 'paired Brier gain against .5 and previous'),
-                Check('specificity', lower(control_loss - loss) > 0, 'paired gain against time-shuffled labels')])
+                and mean_gain_lower((previous - truth) ** 2 - loss) >= -1e-12, 'paired Brier gain against .5 and previous'),
+                Check('specificity', mean_gain_lower(paired_control_gains(controls, loss)) > 0,
+                      'paired gain against time-shuffled labels')])
             agree = np.allclose(self.learner.predict(self.store.revisions.state(closure), states)[:, 0],
                                 predicted, rtol=1e-6)
         else:

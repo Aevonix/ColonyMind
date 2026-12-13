@@ -30,7 +30,7 @@ from ..admission import Admission
 from ..budgets import Budget, BudgetCheck
 from ..certificates import GateRecord
 from ..forced import ForcedRuns
-from ..gates import Check, GateReport, Item, Z95
+from ..gates import Check, GateReport, Item, Z95, mean_gain_lower, paired_control_gains
 from ..locking import StateLockBusy
 from ..nightly import register_factory
 from ..numeric import NumericLearner, moment
@@ -345,9 +345,6 @@ class Driver(Cycle):
             control_loss = control_losses.mean(axis=0)
             loss = (predicted - truth) ** 2
 
-            def lower(delta):
-                return float(delta.mean() - Z95 * delta.std(ddof=1) / math.sqrt(len(delta)))
-
             def measured(value):
                 return float(value) if math.isfinite(value) else None
 
@@ -361,8 +358,8 @@ class Driver(Cycle):
                            (('candidate', loss), ('serving', previous_loss),
                             ('anchor', np.full(len(rows), .25)), ('shuffled', control_loss))}
             deltas = {'anchor_candidate': .25 - loss, 'serving_candidate': previous_loss - loss,
-                      'shuffled_candidate': control_loss - loss, 'anchor_shuffled': .25 - control_loss}
-            bounds = {name: lower(delta) for name, delta in deltas.items()}
+                      'shuffled_candidate': paired_control_gains(control_losses, loss), 'anchor_shuffled': .25 - control_loss}
+            bounds = {name: mean_gain_lower(delta) for name, delta in deltas.items()}
             record.comparisons = {name: comparison(delta, bounds[name]) for name, delta in deltas.items()}
             seed_means = control_losses.mean(axis=1)
             record.comparisons['anchor_shuffled']['shuffle_sd'] = measured(seed_means.std(ddof=1))

@@ -38,7 +38,7 @@ from .. import _io, builds
 from ..admission import Admission
 from ..budgets import Budget, BudgetCheck
 from ..forced import ForcedRun, ForcedRuns
-from ..gates import Check, GateReport, Item, Z95
+from ..gates import Check, GateReport, Item, Z95, mean_gain_lower, paired_control_gains
 from ..locking import StateLockBusy, on_busy
 from ..nightly import register_factory
 from ..numeric import NumericLearner, Revision, bounded_step, moment
@@ -608,16 +608,14 @@ class Driver(Cycle):
             control_losses = np.asarray(control_losses)
             control_loss, loss = control_losses.mean(axis=0), (predicted - truth) ** 2
 
-            def lower(delta):
-                return float(delta.mean() - Z95 * delta.std(ddof=1) / math.sqrt(len(delta)))
-
             self.metrics = {'brier': float(loss.mean()), 'p0': p0,
-                'brier_gain_lower': lower(reference_loss - loss),
-                'shuffled_gain_lower': lower(reference_loss - control_loss) - Z95 *
+                'brier_gain_lower': mean_gain_lower(reference_loss - loss),
+                'shuffled_gain_lower': mean_gain_lower(reference_loss - control_loss) - Z95 *
                     float(control_losses.mean(axis=1).std(ddof=1)) / math.sqrt(len(control_losses))}
             checks.extend([Check('retention', self.metrics['brier_gain_lower'] > 0
-                and lower((previous - truth) ** 2 - loss) >= -1e-12, 'paired Brier gain against p0 and previous'),
-                Check('specificity', lower(control_loss - loss) > 0, 'paired gain against time-shuffled labels')])
+                and mean_gain_lower((previous - truth) ** 2 - loss) >= -1e-12, 'paired Brier gain against p0 and previous'),
+                Check('specificity', mean_gain_lower(paired_control_gains(control_losses, loss)) > 0,
+                      'paired gain against time-shuffled labels')])
             agree = np.allclose(self.learner.predict(self.store.revisions.state(closure), states)[:, 0],
                                 predicted, rtol=1e-6)
         else:
