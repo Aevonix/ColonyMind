@@ -438,7 +438,8 @@ def brief(ideas, task, now):
 
 def review(ideas, task, summary, receipt, now):
     """Keep private work behind the plan's owner check and live source bindings."""
-    status = assess(ideas, task, summary, receipt, now)
+    fields = _fields(summary)
+    status = _assess(ideas, task, fields.copy(), receipt, now)
     if status != "supported":
         return {"assessment": status}
     try:
@@ -447,15 +448,42 @@ def review(ideas, task, summary, receipt, now):
         return {"assessment": "unavailable"}
     check = {"assessment": status, "artifact_ref": ref}
     if task.context[TYPE]["kind"] == sequence.REVIEW:
-        fields = sequence.lines(summary)
         check["judgment"] = fields["status"]
         if fields.get("repair"):
             check["repair"] = fields["repair"]
     return check
 
 
+def _fields(summary):
+    return sequence.lines(summary) if isinstance(summary, str) and len(summary) <= 4000 else {}
+
+
+def _concern_quotes(fields, parts, entries):
+    """Recognize whole outcomes in quotes only for a hold that cannot request more work."""
+    if len(parts) != 2 or fields.get("status") != "concern" or "repair" in fields:
+        return
+    quotes = {}
+    for i, part in enumerate(parts, 1):
+        name = f"claim {i}"
+        outcome = part["content"].get("verify") or part["content"].get("expected")
+        if not outcome or '"' in outcome or "\\" in outcome or fields.get(name) != f'"{outcome}"':
+            return
+        quotes[name] = outcome
+    for entry in entries:
+        name = "basis " + entry["label"].lower()
+        quote = fields.get(name, "")
+        if (quote.startswith('"') and quote.endswith('"') and quote.count('"') == 2
+                and "\\" not in quote and quote not in entry["excerpt"]):
+            quotes[name] = quote[1:-1]
+    fields.update(quotes)  # Validation only. All ordinary length, attribution and scope checks still apply.
+
+
 def assess(ideas, task, summary, receipt, now):
     """Check a separate receipt, typed deliverable and exact source coverage. No claim of factual truth."""
+    return _assess(ideas, task, _fields(summary), receipt, now)
+
+
+def _assess(ideas, task, fields, receipt, now):
     if (not task.assigned_at or not task.hermes_ref or receipt != task.hermes_ref
             or task.status != "dispatched"):
         return "receipt"
@@ -469,12 +497,12 @@ def assess(ideas, task, summary, receipt, now):
             return "receipt"
     except Exception:
         return "stale"
-    if not isinstance(summary, str) or len(summary) > 4000:
-        return "format"
-    fields = sequence.lines(summary)
     if not fields:
         return "format"
     entries = evidence(payload)
+    kind = task.context[TYPE]["kind"]
+    if kind == sequence.REVIEW:
+        _concern_quotes(fields, parts, entries)
     for entry in entries:
         quote = fields.pop("basis " + entry["label"].lower(), "")
         text = entry["excerpt"]
@@ -482,7 +510,6 @@ def assess(ideas, task, summary, receipt, now):
                 or ("addition" in entry and repair.words(quote) in repair.words(text[:-len(entry["addition"])]))
                 or any(quote.casefold() in other["excerpt"].casefold() for other in entries if other != entry)):
             return "citation"
-    kind = task.context[TYPE]["kind"]
     required = {"result", *(sequence.REVIEW_FIELDS if kind == sequence.REVIEW else TEMPLATES[kind])}
     if parts and kind != sequence.REVIEW:
         required.add("uses")

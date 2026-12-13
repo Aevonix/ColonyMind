@@ -218,6 +218,12 @@ the original plan. A failed or blocked step keeps the drafts off the card.
 A negative rating or a changed commitment invalidates the handoff. No
 automatic message, external edit or commitment closure follows a review.
 
+When a concern requests no repair, both complete expected outcomes
+can be enclosed in plain double quotes. Their contents must still match
+the corresponding drafts exactly. Source excerpts must still pass all
+attribution checks. The original report stays intact. This allowance
+applies only to a hold, never to an approval or request for more work.
+
 The checker validates exact quotations, dependencies and distinct task
 receipts. The reviewer may use the same underlying model and evidence as
 the workers. An accepted review can still contain an error.
