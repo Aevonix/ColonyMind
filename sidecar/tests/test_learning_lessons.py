@@ -315,13 +315,13 @@ async def test_a_repeated_question_is_a_new_use_and_a_retried_turn_scores_once(t
         judged = {label(packet["text"], text[:20]): verdict for text, verdict in verdicts}
         lessons._score_recall(judged, packet, counts, fx.now)
 
-    assert serve("turn-1") == 1
+    assert serve("s-1") == 1
     fx.turn("s-1", OWNER, "sess", question, "I am not sure what the count is.")
     fx.shift(minutes=2)
     fx.turn("s-2", OWNER, "sess", "Wrong: it is written on the door.", "Noted.")
     score(("Wrong: it is written on the door.", "wrong"))
     fx.shift(minutes=30)
-    assert serve("turn-2") == 1                                     # the same question again: a new use
+    assert serve("s-3") == 1                                        # the same question again: a new use
     assert serve("") == 1                                            # the same turn recorded twice, no turn id
     fx.turn("s-3", OWNER, "sess", question, "The loading cupboard count is 14.")
     fx.shift(minutes=2)

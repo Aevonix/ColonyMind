@@ -1820,20 +1820,27 @@ class Lessons:
                 uses = learning.unscored(conn, [item["session_id"] for item in packet["sessions"]])
                 for session_id, rows in uses.items():
                     labels = packet["order"].get(session_id) or []
-                    scored = set()
                     for use in rows:
                         matches = [label for label in labels if packet["owner"][label]["key"] == use["served"]]
                         if not matches:
                             continue
-                        served = min(matches, key=lambda label: abs(
-                            ((_utc(packet["owner"][label]["at"]) or now).timestamp()) - float(use["at"])))
+                        # The host records a turn id, or at:<nanoseconds> when it has none.
+                        # Only timestamp and legacy records may fall back to the nearest matching text.
+                        occurrence = str(use.get("occurrence") or "").strip()
+                        exact = [label for label in matches if packet["owner"][label]["turn_id"] == occurrence]
+                        if exact or (occurrence and not re.fullmatch(r"at:[0-9]+", occurrence)):
+                            if len(exact) != 1:
+                                continue
+                            served = exact[0]
+                        else:
+                            served = min(matches, key=lambda label: abs(
+                                ((_utc(packet["owner"][label]["at"]) or now).timestamp()) - float(use["at"])))
                         position = labels.index(served) + 1
                         if position >= len(labels):
                             continue                  # the owner has not answered yet
-                        if (served, use["item_id"]) in scored:
-                            learning.score_use(conn, use, "duplicate")      # the same turn, recorded twice
+                        use = learning.bind_serving(conn, use, packet["owner"][served]["turn_id"])
+                        if use is None:
                             continue
-                        scored.add((served, use["item_id"]))
                         verdict = judged.get(labels[position])
                         if verdict is None:
                             learning.score_use(conn, use, "unjudged")

@@ -576,6 +576,22 @@ def unscored(conn: Any, session_ids: Iterable[str]) -> Dict[str, List[Dict[str, 
     return uses
 
 
+def bind_serving(conn: Any, use: Mapping[str, Any], turn_id: str) -> Optional[Dict[str, Any]]:
+    """Reserve the captured turn for this still-pending use, in the scoring transaction.
+
+    A timestamp-only serving may share a turn with a later retry. The existing primary key
+    keeps one score per item and captured turn across restarts. Preserve the serving time.
+    """
+    key = (use["session_id"], use["served"], use["store"], use["item_id"], use["occurrence"])
+    pending = ("WHERE session_id=? AND served=? AND store=? AND item_id=? AND occurrence=? "
+               "AND result IS NULL")
+    if conn.execute("UPDATE OR IGNORE learning_uses SET occurrence=? " + pending, (turn_id, *key)).rowcount:
+        return {**use, "occurrence": turn_id}
+    # Another serving owns this turn, or another scorer already closed this row.
+    conn.execute("UPDATE learning_uses SET result='duplicate' " + pending, key)
+    return None
+
+
 def score_use(conn: Any, use: Mapping[str, Any], result: str, *, now: float | None = None) -> None:
     """``useful`` reinforces the item (and revives it from cold); ``unused``, ``wrong``, ``unjudged`` and
     ``duplicate`` (a second record of a turn already scored) only close the use."""

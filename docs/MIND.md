@@ -1132,6 +1132,10 @@ With `faculties.learning` on, the stores grow with what the agent learns, not wi
 - **Reinforcement is useful recall**: the claims an owner turn was served are logged, and the night scores
   each by the owner's next message: used in the reply and judged right (a checked verdict) reinforces it
   and revives it from cold; restating it never does.
+  A captured turn may reinforce a particular claim only once. Scoring
+  binds timestamp-only recall entries to the matched message in the same
+  transaction. A missing explicit turn ID in the captured history leaves
+  that entry pending. Previously scored entries keep their old results.
 
 With the flag off nothing new is folded, held or cooled, and the readers keep
 reading what was written while it was on. Recovery uses release rollback.
