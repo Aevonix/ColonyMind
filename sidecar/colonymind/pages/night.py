@@ -16,7 +16,7 @@ from contextlib import closing
 from typing import Any, Callable, Dict, List, Mapping, Sequence, Tuple
 
 from colonymind import recorder
-from colonymind.mind.consolidate import SELF_TURN_SQL, SOURCE_LANGUAGE_RULE
+from colonymind.mind.consolidate import SELF_TURN_SQL, SOURCE_LANGUAGE_RULE, completed_batch
 
 from . import store
 
@@ -134,9 +134,10 @@ async def rewrite_page(ledger, subject: str, night: Any, call: Callable[..., Any
             *([f"{row['kind']} | {row['text']} | {', '.join(short[turn] for turn in row['sources'])}"
                for row in entries] or ["(empty)"]),
             "", "The newest conversation (id | line):", *[f"{short[turn]} | {line}" for turn, line in turns]])
+        schema = _schema(kinds)
         answer = await call(night, task=TASK, system=SELF_SYSTEM if own else PERSON_SYSTEM, user=user,
-                            schema=_schema(kinds), max_output_tokens=OUTPUT_TOKENS)
-        if answer is None:
+                            schema=schema, max_output_tokens=OUTPUT_TOKENS)
+        if not completed_batch(night, schema, answer):
             return False
         turn_of = {name: turn for turn, name in short.items()}
         entries = []

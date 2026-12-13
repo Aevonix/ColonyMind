@@ -222,6 +222,24 @@ class Night:
         return asdict(self)
 
 
+def completed_batch(night: Night, schema: Mapping[str, Any], answer: Any) -> bool:
+    """Require the promised arrays of records before consuming a page or lesson packet.
+
+    An explicit empty array is a decision. A missing or malformed array leaves
+    the same sources eligible for a later scheduled review.
+    """
+    if answer is None:
+        return False  # Already handled by the budget or call path.
+    if isinstance(answer, Mapping) and all(
+            isinstance(answer.get(key), list) and all(isinstance(item, Mapping) for item in answer[key])
+            for key in schema["schema"]["required"]):
+        return True
+    task = schema["name"]
+    night.errors.append(f"{task}: malformed batch")
+    bump(f"mind_incomplete.{task}")
+    return False
+
+
 def _response_text(response: Any) -> str:
     try:
         from colonymind.util.model_output import final_text

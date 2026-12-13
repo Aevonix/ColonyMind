@@ -25,6 +25,7 @@ from colonymind.commitments.store import CommitmentStore
 from colonymind.feedback import TypeFeedbackStore
 from colonymind.initiatives.store import InitiativeStore
 from colonymind.mind import Mind
+from colonymind.pages.night import TASK as TASK_PAGE
 from colonymind.mind.consolidate import (CITE, LAST_KEY, QUESTION_KEY, RELATION_TASK, REPLACED_STAGE, SELF_TURN_SQL,
                                         TASK_DIGEST, TASK_EPISODE, TASK_NARRATIVE, Consolidation)
 from colonymind.mind.lessons import LESSON_TASK
@@ -65,6 +66,7 @@ class NightRouter:
 
     def __init__(self, answers=None, *, tokens=100):
         self.answers = {TASK_NARRATIVE: cite_uuids, TASK_DIGEST: cite_claims,
+                        TASK_PAGE: {"lines": []},
                         TASK_EPISODE: {"summary": "They asked for the slides; the assistant promised them by Friday."},
                         LESSON_TASK: {"verdicts": [], "ops": []},
                         # Two differing statements are a contradiction only when the newer replaces the older.

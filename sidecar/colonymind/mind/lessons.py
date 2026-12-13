@@ -1384,6 +1384,7 @@ class Lessons:
         watermark = (self.mind_state.get(WATERMARK) or {}).get("text") if self.mind_state is not None else None
         since = str(watermark or (now - FIRST_LOOK).astimezone(timezone.utc).isoformat())
         from .consolidate import SELF_TURN_SQL
+        from colonymind.memory import curated
         with closing(self.ledger._connect()) as conn:
             recent = conn.execute(
                 f"SELECT s.session_id, max(coalesce(s.occurred_at, s.ingested_at)) AS last_at FROM turn_sources s "
@@ -1401,8 +1402,14 @@ class Lessons:
                 if len(rows) > LESSON_SESSION_TURNS:
                     self._work_coverage['sessions_with_omitted_turns'] += 1
                 rows = rows[:LESSON_SESSION_TURNS]
+                # Curated withdrawals leave historical rows intact. Only a contiguous
+                # suffix preserves the reply immediately preceding a verdict.
+                withdrawn = curated.forgotten_among(self.ledger, (row["turn_id"] for row in rows), conn=conn)
                 turns = []
                 for row in reversed(rows):
+                    if row["turn_id"] in withdrawn:
+                        turns.clear()
+                        continue
                     try:
                         messages = json.loads(row["messages_json"])
                     except ValueError:
@@ -1888,12 +1895,24 @@ class Lessons:
 
     async def _review_night(self, night: Any, now: datetime, *, call: Any, on_verdicts=None) -> None:
         """The lesson call and what follows it (``night``)."""
+        from .consolidate import completed_batch
         packet = self._packet(now)
         judged = {}
         if packet["owner"] or packet["events"]:
             answer = await call(night, task=LESSON_TASK, system=LESSON_SYSTEM, user=packet["text"],
                                 schema=LESSON_SCHEMA, max_output_tokens=OUTPUT_TOKENS)
-            if answer is None:
+            if not completed_batch(night, LESSON_SCHEMA, answer):
+                return
+            from colonymind.memory import curated
+            sources = [turn["turn_id"] for session in packet["sessions"] for turn in session["turns"]]
+
+            def withdrawn():
+                if sources and any(curated.forgotten_mask(self.ledger, sources)):
+                    night.count("lesson_packets_withdrawn")
+                    return True
+                return False
+
+            if withdrawn():
                 return
             judged = await self._vetted(self._verdicts(answer.get("verdicts"), packet, night), packet, night)
             if conflicts := packet.get("ambiguous_verdicts"):
@@ -1920,6 +1939,10 @@ class Lessons:
                 plans.append(plan)
             if self.learning:
                 await self._gate_plans(plans, night, call)
+            # Vetting and novelty checks can await another model. Recheck
+            # the packet once before applying, scoring or handing it off.
+            if withdrawn():
+                return
             for plan in plans:
                 from colonymind.hands.runtime import admit_hand_plan
                 if not await admit_hand_plan(self, plan, packet, judged, night):

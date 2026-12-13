@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from model_endpoint import ModelEndpoint
+from colonymind.pages.night import TASK as TASK_PAGE
 from colonymind.mind.consolidate import RELATION_OUTPUT_TOKENS, RELATION_TASK, TASK_DIGEST, TASK_EPISODE, TASK_NARRATIVE
 from colonymind.router.functions import DEFAULT_REASONING_TOKENS
 from colonymind.router.router import LLMRouter
@@ -36,6 +37,7 @@ def night_model():
     return ThinkingModel(think=THINK, answers={
         TASK_NARRATIVE: lambda body: cite_uuids(body["messages"], {}),
         TASK_DIGEST: lambda body: cite_claims(body["messages"], {}),
+        TASK_PAGE: {"lines": []},
         TASK_EPISODE: {"summary": "They asked for the slides; the assistant promised them by Friday."},
         RELATION_TASK: {"relation": "replaces"},
     })
