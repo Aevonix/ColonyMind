@@ -439,7 +439,7 @@ direct owner session. The instance must have owner and management access
 and send the bound `X-ColonyMind-Session` header. The response holds up
 to ten overdue and ten upcoming commitments, UTC times and evidence for
 the matching schedule. `last_pull_at` is unknown until an observed pull.
-A settled reminder confirms the reminder alone. The status counters
+A `sent` receipt records the outbox handoff. The underlying work may still be open. The status counters
 `deadline_wakes` and `last_deadline_lag_s` cover early ticks in this
 process. The lag measures the wait ending, before decision and delivery.
 

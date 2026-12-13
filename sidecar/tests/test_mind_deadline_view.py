@@ -296,3 +296,23 @@ def test_failure_requires_matching_outcome_and_past_terminal_time(mind):
     assert {item["title"]: (item["receipt"], item["receipt_at"]) for item in view["overdue"]} == {
         name: ("failed", view["as_of"]) if name in {"native", "terminal"} else ("unknown", None)
         for name in cases}
+
+
+def test_outbox_send_is_visible_without_claiming_work_was_verified(mind):
+    from colonymind.mind.outbox import Outbox
+
+    item = _add(mind, -8, kind="deliverable", content="hidden body")
+    ident = _issued(mind, item, issued=False)
+    outbox = Outbox(mind.store, owner_id=mind.owner_id, clock=mind.clock)
+    outbox.sending(ident, target="test:owner")
+    sent = outbox.sent(ident, result="sent", hermes_ref="hidden reference")
+    assert sent.verified == "none"
+    view = deadline_view.snapshot(mind)
+    [entry] = view["overdue"]
+    assert (entry["receipt"], entry["receipt_at"]) == ("sent", view["as_of"])
+    assert "hidden" not in json.dumps(view)
+    # Inconsistent timestamps or absent routing evidence cannot attest a handoff.
+    mind.store.update(ident, completed_at=NOW - timedelta(seconds=1))
+    assert deadline_view.snapshot(mind)["overdue"][0]["receipt"] == "unknown"
+    mind.store.update(ident, completed_at=NOW, hermes_ref=None)
+    assert deadline_view.snapshot(mind)["overdue"][0]["receipt"] == "unknown"

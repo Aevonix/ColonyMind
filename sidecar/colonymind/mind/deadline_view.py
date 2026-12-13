@@ -56,6 +56,12 @@ def _receipt(row, *, due, event, now):
         completed = parse_utc_timestamp(row["completed_at"])
         if completed and created <= completed <= now:
             return "settled", _stamp(completed)
+    # The outbox records a successful handoff with verified=none. An exact
+    # matching send receipt shows a message went out, never completion of work.
+    if status == "sent" and row["outcome"] == "done" and row["bound"] and row["hermes_kind"] == "message":
+        sent = parse_utc_timestamp(row["issued_at"])
+        if sent and created <= sent <= now and sent == parse_utc_timestamp(row["completed_at"]):
+            return "sent", _stamp(sent)
     if status == "failed" and row["outcome"] == "failed":
         # Both native workers and the outbox use failed_at. A completed_at-only terminal is also readable.
         failed = parse_utc_timestamp(row["failed_at"] if row["failed_at"] is not None else row["completed_at"])
@@ -98,9 +104,9 @@ def _evidence(db, mind, item, due, warning, now):
     for key in (candidate.dedup_key, *drives.former_keys(candidate)):
         rows = db.execute("""
             SELECT status, outcome, verified, created_at, due_at, expires_at, completed_at, failed_at, cancelled_at,
-                   coalesce(hermes_ref, '')<>'' AS bound,
+                   hermes_kind, coalesce(hermes_ref, '')<>'' AS bound,
                    (SELECT h.timestamp FROM assignment_history h WHERE h.initiative_id=i.id
-                      AND h.action=CASE i.status WHEN 'sending' THEN 'sending' ELSE 'bound' END
+                      AND h.action=CASE WHEN i.status IN ('sending', 'sent') THEN i.status ELSE 'bound' END
                       ORDER BY h.id DESC LIMIT 1) AS issued_at
             FROM generic_initiatives i WHERE dedup_key=? AND type=? AND kind=?
               AND source_type='commitment' AND source_id=? LIMIT 2
