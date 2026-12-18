@@ -711,7 +711,12 @@ def test_native_cron_action_set(action, effect):
     {"name": "Example job"},
 ])
 def test_native_cron_formatter_does_not_mistake_display_text_for_saved_fields(captured, requested):
-    from tools.cronjob_job_args import _format_job
+    try:
+        from cron.job_args import _format_job
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"cron", "cron.job_args"}:
+            raise
+        from tools.cronjob_job_args import _format_job
     capture, _ = captured
     values = start(capture)
     tool(capture, name="cronjob", args={"action": "create", **requested},
