@@ -253,6 +253,7 @@ def _register(ctx: Any) -> None:
     from types import ModuleType
     bridge = ModuleType("colonymind_capture")
     bridge.record_hand_refs = capture.record_hand_refs
+    bridge.record_answer_sources = capture.record_answer_sources
     bridge.recall_exit = capture_module
     sys.modules[bridge.__name__] = bridge
     def remove_capture_bridge():

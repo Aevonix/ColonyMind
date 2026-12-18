@@ -1394,6 +1394,8 @@ class Capture:
         self.on_enqueue = on_enqueue
         self._hand_refs: OrderedDict[tuple[str, str], list[dict[str, str]]] = OrderedDict()
         self._hand_refs_lock = threading.Lock()
+        self._answer_lock = threading.Lock()
+        self._answer_turns: dict[tuple[str, str], dict[str, str]] = {}
         self.work = WorkCapture(settings, outbox)
         self._recall_owner_handles = self._load_recall_owner_handles()
 
@@ -1440,8 +1442,46 @@ class Capture:
         with self._hand_refs_lock:
             return [dict(item) for item in self._hand_refs.get((session_id, turn_id), [])]
 
+    def record_answer_sources(self, *, session_id: str, turn_id: str,
+                              source_refs: list[dict[str, str]]) -> bool:
+        """Pin a trusted host tool's consumed revisions before revealing its result.
+
+        No hook kwargs, model arguments or returned tool text supply these fields.
+        The tool owns eligibility and freshness. An affirmative response reserves
+        lineage for capture, without asserting storage or delivery.
+        """
+        if (not isinstance(session_id, str) or not isinstance(turn_id, str)
+                or not isinstance(source_refs, list) or not 1 <= len(source_refs) <= 512):
+            return False
+        current = self.sessions.get(session_id)
+        if current is None or current.turn_id != turn_id:
+            return False
+        key = (session_id, turn_id)
+        with self._answer_lock:
+            if key not in self._answer_turns:
+                return False
+            merged = self._answer_turns[key].copy()
+            for ref in source_refs:
+                if not isinstance(ref, dict) or set(ref) != {"source_id", "source_version"}:
+                    return False
+                sid, version = ref["source_id"], ref["source_version"]
+                if (not isinstance(sid, str) or not 1 <= len(sid) <= 256 or sid == turn_id
+                        or not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version)
+                        or merged.setdefault(sid, version) != version or len(merged) > 512):
+                    return False
+            self._answer_turns[key] = merged
+            return True
+
     def pre_llm_call(self, **kwargs: Any) -> dict[str, str] | None:
         info = self.sessions.observe(**kwargs)
+        # Only native single-message turns get a slot. Never evict an accepted
+        # pin to make room, or copy it onto each member of a composed turn.
+        if (info and info.session_id and info.turn_id and info.turn_id.strip() == info.turn_id
+                and info.sender_id and not info.ingress_rejected and not info.parent_session_id
+                and not info.members and not os.environ.get("HERMES_KANBAN_TASK")):
+            with self._answer_lock:
+                if len(self._answer_turns) < 256:
+                    self._answer_turns.setdefault((info.session_id, info.turn_id), {})
         if info and getattr(self.sessions, "write_guard", None):
             self.sessions.write_guard.begin(info.session_id, info.turn_id)
         context = None
@@ -1533,6 +1573,8 @@ class Capture:
         Interruption can skip capture. The durable transport's batch outlives
         the turn, so its next turn needs an explicit binding release now.
         """
+        with self._answer_lock:
+            self._answer_turns.pop((session_id, turn_id), None)
         if getattr(self.sessions, "write_guard", None):
             self.sessions.write_guard.end(session_id, turn_id)
         native = {"session_id": session_id, "task_id": task_id, "turn_id": turn_id}
@@ -1594,6 +1636,8 @@ class Capture:
         captured, by explicit references only. Any other turn names none, so the sidecar never reads it as an
         answer: a background completion, an injected turn, or a turn a redirect line was joined to."""
         session_id = str(session_id or "")
+        with self._answer_lock:
+            pins = self._answer_turns.pop((session_id, str(turn_id or "")), {})
         if not session_id or os.environ.get("HERMES_KANBAN_TASK"):
             return None  # worker runs are task work, reconciled through kanban, not conversation
         info = self.work.info(turn_id) or self.sessions.get(session_id)
@@ -1625,6 +1669,11 @@ class Capture:
             "assistant_message": assistant, "model": str(model or ""),
             "occurred_at": datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
         }
+        if pins and assistant.strip():
+            # The adjacent user message remains this reply's question. Other
+            # revisions are dependencies, never supplied input replacements.
+            payload["assistant_source_refs"] = [
+                {"source_id": sid, "source_version": version} for sid, version in sorted(pins.items())]
         hand_refs = self._captured_hand_refs(session_id, stable)
         if hand_refs:
             payload["hand_refs"] = hand_refs
@@ -1799,7 +1848,14 @@ def deliver(client: ColonyMindClient, sessions: SessionMap, settings: Settings,
             body["model"] = payload["model"]
     if isinstance(payload.get("work"), Mapping):
         body["work"] = dict(payload["work"])
-    if payload.get("transport_version") == 2:
+    if payload.get("assistant_source_refs"):
+        # A server without linked-source support must refuse the route, never
+        # silently discard dependencies or fall back to ordinary capture.
+        from urllib.parse import quote
+        body["assistant_source_refs"] = payload["assistant_source_refs"]
+        response = client.put("/v2/host/turns/source-linked/" + quote(str(payload["turn_id"]), safe=""),
+                              json=body, timeout=8)
+    elif payload.get("transport_version") == 2:
         from urllib.parse import quote
         response = client.put("/v2/host/turns/" + quote(str(payload["turn_id"]), safe=""), json=body, timeout=8)
     else:
