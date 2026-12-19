@@ -13,6 +13,12 @@ def initialize(conn):
         basis TEXT NOT NULL)''')
     conn.execute('''CREATE INDEX IF NOT EXISTS source_channel_recent
         ON source_channels(contact_id,platform,occurred_epoch DESC,ordinal DESC,turn_id)''')
+    conn.execute("""CREATE INDEX IF NOT EXISTS source_direct_recent
+        ON source_channels(contact_id,occurred_epoch DESC,turn_id DESC)
+        WHERE basis='direct_turn'""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS source_direct_platform
+        ON source_channels(contact_id,platform,occurred_epoch DESC,turn_id DESC)
+        WHERE basis='direct_turn'""")
     # Keep locator lifecycle atomic with its canonical row, including writes
     # made by a predecessor reader after rolling back the application code.
     conn.execute('''CREATE TRIGGER IF NOT EXISTS source_channel_delete
@@ -43,9 +49,9 @@ def epoch(value):
         return None
 
 
-def record(conn, *, turn_id, contact_id, messages, occurred_at, channel_id=None):
+def record(conn, *, turn_id, contact_id, messages, occurred_at, channel_id=None, direct_conversation=False):
     """Bind once, in the source writer's transaction; absent metadata stays unknown."""
-    basis = 'host_channel'
+    basis = 'direct_turn' if direct_conversation is True else 'host_channel'
     ordinal = 0
     if channel_id:
         if not isinstance(channel_id, str) or len(channel_id) > 512:

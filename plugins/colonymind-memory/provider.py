@@ -955,7 +955,7 @@ class ColonyMindMemoryProvider(_MemoryProviderABC):
                     self._remember_owner_timezone(data)
                     block = self._with_turn_gap(data.get("body") or self._owner_clock_line())
                     continuity = data.get("continuity") or {}
-                    if continuity.get("body"):
+                    if continuity.get("body") and os.environ.get("COLONYMIND_CONVERSATION_HANDOFF") != "on":
                         block += "\n\n## Recent conversation elsewhere\n" + continuity["body"]
                     return block
             except Exception:
@@ -1461,6 +1461,9 @@ class ColonyMindMemoryProvider(_MemoryProviderABC):
         try:
             with self._handle_cache_lock:
                 turn_id = self._turn_ids.get(session_id or self._session_id, "")
+            if (turn_id and metadata["owner_private_turn"]
+                    and os.environ.get("COLONYMIND_CONVERSATION_HANDOFF") == "on"):
+                metadata["conversation_handoff"] = True
             resp = _request_within(left, "post", f"{self.sidecar_url}/v1/host/context/assemble",
                                    headers=self._headers(), json={
                 "identity": {"host_id": "hermes"},
@@ -1504,6 +1507,21 @@ class ColonyMindMemoryProvider(_MemoryProviderABC):
         if not metadata["owner_private_turn"]:
             sections = [section for section in sections if section.get("id") not in {
                 "colonymind-owner-continuity", "temporal-context"}]
+        # A versioned private handoff may only inform the exact native turn
+        # whose capture can carry its dependencies. Never pin by session alone.
+        for section in sections.copy():
+            if section.get("id") == "colonymind-owner-continuity" and section.get("citations"):
+                try:
+                    import colonymind_capture
+                    if (turn_id and metadata.get("conversation_handoff") is True
+                            and self._owner_private_turn(session_id or self._session_id, bound_contact)):
+                        if colonymind_capture.record_answer_sources(
+                                session_id=session_id or self._session_id, turn_id=turn_id,
+                                source_refs=section["citations"]) is True:
+                            continue
+                except Exception:
+                    logger.debug("conversation handoff unavailable")
+                sections.remove(section)
         details = data.get("recall_notice_details")
         if notice_details and isinstance(details, list):
             for section in sections:

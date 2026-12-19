@@ -598,6 +598,7 @@ class TurnIdempotencyLedger:
         timezone_name: str | None = None,
         derive_claims: bool = True,
         channel_id: str | None = None,
+        direct_conversation: bool = False,
         raw_hashes: Mapping[str, str] | None = None,
         staged=None,
         work=None,
@@ -752,7 +753,8 @@ class TurnIdempotencyLedger:
                     stage.commit(only=lambda ref: ref in admitted_work)
             from .source_channels import record as record_channel
             record_channel(conn, turn_id=turn_id, contact_id=contact_id,
-                messages=messages, occurred_at=occurred_at, channel_id=channel_id)
+                messages=messages, occurred_at=occurred_at, channel_id=channel_id,
+                direct_conversation=scope == "person" and direct_conversation is True)
             self._index_messages(conn, turn_id, messages)
             from colonymind.beliefs.source_projection import enqueue
             if derive_claims:

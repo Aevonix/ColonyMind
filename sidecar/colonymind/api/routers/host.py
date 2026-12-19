@@ -2205,7 +2205,9 @@ async def _owner_continuity(contact_id: str, channel: str | None, override_tz: s
     contact = await _contacts_store.get(contact_id) if _contacts_store is not None else None
     recorded_zone = getattr(contact, "timezone", None)
     recorded_zone = recorded_zone if temporal.is_valid_timezone(recorded_zone) else None
-    if _comms_log is None or not channel:
+    from colonymind.memory import handoff
+    # The lightweight clock route cannot carry revision dependencies.
+    if handoff.enabled() or _comms_log is None or not channel:
         return None, recorded_zone
     now = temporal.now_utc()
     read_scope = nullcontext() if turn_budget.current() is not None else turn_budget.turn(
@@ -2330,7 +2332,8 @@ async def _context_assemble(
         return result.model_copy(update={'source_erasure_watermark': captured[0]})
     def withhold(result):
         from colonymind.memory import blocks
-        sections = [s for s in result.sections if s.id != 'colonymind-memory']
+        sections = [s for s in result.sections if s.id != 'colonymind-memory'
+                    and not (s.id == 'colonymind-owner-continuity' and s.citations)]
         return result.model_copy(update={'sections': sections, 'budget': {
             **result.budget, 'unavailable': True,
             'chars_after': sum(blocks.cost(s.title or s.id, s.body) for s in sections)}})
@@ -2706,6 +2709,24 @@ async def _assembled_lanes(
                               and body.audience not in {"shared", "global"}
                               and not metadata.get("kanban_task") and not metadata.get("run"))
 
+    from colonymind.memory import handoff
+    handoff_task = None
+    if (handoff.enabled() and metadata.get("conversation_handoff") is True
+            and _owner_turn and _viewer_is_owner and query_text
+            and body.context.channel_id and body.audience not in {"shared", "global", "viewer"}
+            and not any(metadata.get(k) for k in ("run", "kanban_task", "parent_session_id", "group_id"))
+            and (metadata.get("chat_type") or "dm") == "dm"
+            and (owner_private_turn or metadata.get("direct_conversation") is True)):
+        async def read_handoff():
+            from colonymind.turns import get_turn_idempotency_ledger
+            def read():
+                return handoff.read(get_turn_idempotency_ledger(get_state_dir()),
+                                    contact_id=body.context.contact_id,
+                                    session_id=body.context.session_id, channel=body.context.channel_id)
+            return await producers.read(read, default=None)
+        handoff_task = asyncio.create_task(read_handoff(), name="conversation-handoff")
+        started.append(handoff_task)
+
     # --- Memory: authorized candidates, one selection and one budget ---
     # This turn's semantic recall, for the status block: None without a recall, "unknown" until the
     # collection answers, then its own state (``CollectedSources.semantic``).
@@ -2831,9 +2852,18 @@ async def _assembled_lanes(
 
     if _viewer_is_owner and group is None:
         try:
-            continuity, _ = await _owner_continuity(
-                body.context.contact_id, body.context.channel_id, body.context.timezone,
-                owner_private_turn=owner_private_turn)
+            if handoff.enabled():
+                # Bound additional waiting, not time spent concurrently loading other lanes.
+                data = None
+                if handoff_task is not None:
+                    async with asyncio.timeout(.06):
+                        data = await handoff_task
+                continuity = (ContextSection(id="colonymind-owner-continuity",
+                              title="Recent private conversation", priority=95, **data) if data else None)
+            else:
+                continuity, _ = await _owner_continuity(
+                    body.context.contact_id, body.context.channel_id, body.context.timezone,
+                    owner_private_turn=owner_private_turn)
             if continuity is not None:
                 sections.append(continuity)
         except Exception:
@@ -4500,6 +4530,10 @@ async def _turn_sync_steps(body: TurnSyncRequest, request: Request | None, hold:
         from colonymind.turns.idempotency import SourceErased
         try:
             from colonymind.work.ledger import root_candidate
+            from colonymind.memory.handoff import direct_source
+            direct = direct_source(body, resolved=_resolved_human_sender,
+                                   authenticated=_authority.authenticated and not _authority.anonymous,
+                                   owner=body.context.contact_id == owner_person_id())
             work = root_candidate(source_body, request=request, contact_id=body.context.contact_id,
                                   resolved_sender=_resolved_human_sender)
             await hold.off(
@@ -4513,6 +4547,7 @@ async def _turn_sync_steps(body: TurnSyncRequest, request: Request | None, hold:
                 channel_id=body.context.channel_id,
                 raw_hashes=raw_hashes, staged=turn_seal.stage,
                 work=work, work_result=work_result,
+                **({"direct_conversation": True} if direct else {}),
             )
         except SourceErased:
             return TurnSyncResponse(accepted=False, continuity_updated=False, skipped_reason="source_erased", **_work_ack(body, None))
