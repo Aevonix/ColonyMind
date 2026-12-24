@@ -372,11 +372,19 @@ def integrated(tmp_path, request):
     runtime.sessions = SimpleNamespace(sender_is_owner=lambda platform, user: user == "owner-id",
                                        inherit=lambda *args, **kwargs: None)
     package.register_route_resolver(lambda role, effort: native.native_policy())
-    package.register(ctx)
-    parent = Parent()
-    native.delegate_module.delegate_task(goal="Inspect sources", parent_agent=parent)
-    yield package, runtime, native, client, ctx, parent
-    runtime.close()
+    try:
+        package.register(ctx)
+        parent = Parent()
+        native.delegate_module.delegate_task(goal="Inspect sources", parent_agent=parent)
+        yield package, runtime, native, client, ctx, parent
+    finally:
+        # Mirror the host lifecycle. Closing only the dispatcher left the
+        # synthetic ingress bridge bound for the next standalone adapter.
+        bridge = sys.modules.get("colonymind_hands_front")
+        for unload in reversed(ctx.unloads):
+            unload()
+        if bridge is not None:
+            assert sys.modules.get("colonymind_hands_front") is not bridge
 
 
 def test_registered_ask_blocks_real_guard_after_question(integrated):

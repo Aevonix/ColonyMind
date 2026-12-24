@@ -31,7 +31,12 @@ def test_handoff_uses_native_context_and_records_dispatch_before_child_binding(t
                                child_subagent_id='test-subagent')
         return json.dumps({'status': 'dispatched', 'delegation_id': 'test-delegation'})
 
-    monkeypatch.setattr(native.delegate_module, 'delegate_task', launch)
+    # Newer hosts bind the same function in the registry at import time.
+    # Check the real host first, then intercept every entry point together.
+    bindings = dispatch.native_compat.delegate_bindings(native.delegate_module)
+    assert all(module.delegate_task is original for module in bindings)
+    for module in bindings:
+        monkeypatch.setattr(module, 'delegate_task', launch)
     runtime = dispatch.Runtime(config={'platforms': ['sms'], 'max_running': 1, 'contracts': {
         'text-route': {'version': '1', 'family': 'text', 'modalities': ['text'],
                        'context_tokens': 100000, 'max_output_tokens': 2000,
@@ -42,7 +47,8 @@ def test_handoff_uses_native_context_and_records_dispatch_before_child_binding(t
     package.register_route_resolver(lambda role, effort: native.native_policy())
     tokens = set_session_vars(platform='sms', session_id='owner-session', async_delivery=True)
     try:
-        result = json.loads(native.delegate_module.delegate_task(
+        assert all(module.delegate_task is native.delegate_module.delegate_task for module in bindings)
+        result = json.loads(bindings[-1].delegate_task(
             tasks=[{'goal': 'Stage a local result', 'kind': 'research'}], parent_agent=Parent()))
         assert result['hands'][0]['status'] == 'dispatched', result
         assert len(calls) == 1
@@ -53,3 +59,4 @@ def test_handoff_uses_native_context_and_records_dispatch_before_child_binding(t
     finally:
         clear_session_vars(tokens)
         runtime.close()
+    assert all(module.delegate_task is launch for module in bindings)
