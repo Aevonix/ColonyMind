@@ -1,5 +1,6 @@
 """Reusable methods and host-authored briefs never expand recall."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -68,3 +69,14 @@ def test_project_brief_expiry_room_and_removal(tmp_path, monkeypatch, mind):
     assert not ask()
     p.unlink()
     assert not ask()
+
+
+def test_project_brief_stops_at_the_host_clock_boundary(tmp_path, monkeypatch, mind):
+    monkeypatch.setenv("COLONYMIND_STATE_DIR", str(tmp_path))
+    row = dict(rooms=["signal:crew"], topic="ferry", text="Sail at six.",
+               expires="2030-01-01T00:00:00+00:00")
+    (tmp_path / transfer.BRIEFS).write_text(json.dumps([row]))
+    monkeypatch.setattr(time, "time", lambda: 1893455999.0)
+    assert "Sail at six." in transfer.section(mind, "signal:crew", "ferry")
+    monkeypatch.setattr(time, "time", lambda: 1893456000.0)
+    assert not transfer.section(mind, "signal:crew", "ferry")

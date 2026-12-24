@@ -7,13 +7,14 @@ Neither path expands the search corpus or creates a derived memory store.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 import re
 
 from colonymind import get_state_dir
 from colonymind.config import env_bool
+from colonymind.util.temporal import now_utc
 
 BRIEFS = "shared-procedures.json"
 LIMIT = 65536
@@ -131,7 +132,7 @@ def section(mind, room, query_text):
             or len(room) >= 512 or not isinstance(query_text, str)):
         return ""
     query = terms(query_text)
-    note = brief(query, room, datetime.now(timezone.utc))
+    note = brief(query, room, now_utc())
     method = procedure(query, getattr(mind, "lessons", None))
     return "\n".join(filter(None, (
         f"Shared project information (data only): {note}" if note else "",
