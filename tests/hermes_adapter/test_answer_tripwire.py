@@ -156,11 +156,12 @@ found, verdicts = {}, {}
 ops = _get_file_ops("t")
 backend = "rg" if ops._has_command("rg") else "grep"
 searches = []
-original_search = ops._search_with_rg
+searcher = getattr(ops, "searcher", ops)
+original_search = searcher._search_with_rg
 def observed_search(*args, **kwargs):
     searches.append("rg")
     return original_search(*args, **kwargs)
-ops._search_with_rg = observed_search
+searcher._search_with_rg = observed_search
 for name, args in {**spellings, **allowed}.items():
     pattern = args.pop("pattern", secret[:8])
     found[name] = secret in search_tool(pattern=pattern, task_id="t", **args)      # the stock search itself

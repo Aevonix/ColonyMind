@@ -39,6 +39,23 @@ def test_batch_is_three_calls_hands_and_names(setup):
     assert paths.index('dispatched') < paths.index('bind')
 
 
+def test_native_request_id_distinguishes_calls_and_deduplicates_replays(setup):
+    runtime, native, _ = setup
+    parent = Parent()
+    # Parallel calls can both reach their pre-hook before either dispatches.
+    for ident in ("first", "second"):
+        runtime.pre_tool_call("delegate_task", session_id=parent.session_id, tool_call_id=ident)
+
+    def dispatch(ident):
+        return json.loads(native.delegate_module.delegate_task(
+            goal="Check references", parent_agent=parent, request_id=ident))["hands"][0]
+
+    first, second = dispatch("first"), dispatch("second")
+    assert first["hand_id"] != second["hand_id"]
+    assert dispatch("first") == first
+    assert len(native.calls) == 2
+
+
 @pytest.mark.parametrize('standing', ['owner', 'mind', 'system'])
 def test_hand_retains_verified_parent_lane(setup, standing):
     from types import SimpleNamespace

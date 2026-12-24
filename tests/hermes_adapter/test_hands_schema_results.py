@@ -16,11 +16,12 @@ from test_hands_dispatch import setup
 def native_results(setup, monkeypatch):
     revision = assert_supported_source()
     monkeypatch.syspath_prepend(str(HERMES_ROOT))
-    child_run = importlib.import_module('tools.delegate_tool_child_run')
-    results = importlib.import_module('tools.delegate_tool_results')
+    runtime, native, client = setup
+    compat = importlib.import_module(runtime.__module__).native_compat
+    child_run = compat.module('child_run')
+    results = compat.module('results')
     plugins = importlib.import_module('hermes_cli.plugins')
     assert_source_module(child_run)
-    runtime, native, client = setup
     native.results_module = results
     runtime.install()
     hooks = []
@@ -50,7 +51,7 @@ def native_results(setup, monkeypatch):
         return parent, hand, child, entry
 
     return SimpleNamespace(runtime=runtime, native=native, client=client, hooks=hooks,
-                           module=results, spawn=spawn, revision=revision)
+                           module=results, child_run=child_run, spawn=spawn, revision=revision)
 
 
 def recorded(env):
@@ -222,7 +223,7 @@ def test_large_schema_evidence_fits_controller_and_keeps_full_private_record(nat
 
 def local_held_result(env, hand, child):
     """Let the selected native validator retry the owned terminal response."""
-    child_run = importlib.import_module('tools.delegate_tool_child_run')
+    child_run = env.child_run
     middleware = importlib.import_module(env.runtime.__module__.rsplit('.', 1)[0] + '.middleware')
     hand.blocked, hand.activity = True, 'awaiting_approval'
     child._delegate_output_schema = hand.plan['output_schema']

@@ -401,7 +401,7 @@ def _native_facade_probe(release_reply, already_captured):
 
     def admission(agent, **values):
         early = {'interrupted': True, 'messages': []} if current['mode'] == 'unadmitted' else None
-        return SimpleNamespace(early_result=early, lease=None if early else Lease(),
+        return SimpleNamespace(early_result=early, input_already_stored=False, lease=None if early else Lease(),
                                conversation_history=values['conversation_history'])
 
     def loop(agent, user_message, system_message, history, task_id, stream_callback, persist_user_message, **kwargs):

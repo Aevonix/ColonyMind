@@ -711,7 +711,7 @@ def test_native_cron_action_set(action, effect):
     {"name": "Example job"},
 ])
 def test_native_cron_formatter_does_not_mistake_display_text_for_saved_fields(captured, requested):
-    from tools.cronjob_job_args import _format_job
+    from colonymind_shared.hermes_compat import cron_args_module
     capture, _ = captured
     values = start(capture)
     tool(capture, name="cronjob", args={"action": "create", **requested},
@@ -719,7 +719,7 @@ def test_native_cron_formatter_does_not_mistake_display_text_for_saved_fields(ca
     saved = {"id": "job-1", "skill": "brief", "prompt": "A placeholder reminder",
              "schedule_display": "0 9 * * *", "repeat": {"times": 5}, "name": "Example job"}
     tool(capture, call="read", name="cronjob", args={"action": "list"},
-         result={"success": True, "jobs": [_format_job(saved)]})
+         result={"success": True, "jobs": [cron_args_module()._format_job(saved)]})
     evidence = finish(capture, values)["work"]["operations"][0]["evidence"]
     if "name" in requested:
         assert evidence["saved_fields"] == {"name": True}

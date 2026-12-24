@@ -6,6 +6,7 @@ are released together with the same version.
 
 | ColonyMind | Installer's Hermes range (`hermes-agent`) | Python environments | Qualification |
 |---|---|---|---|
+| 1.2.x | `>=0.21.3,<0.24` or `==1.1.0` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop on 0.21.3, 0.23.1 and 1.1.0. Container on 0.21.3. Adapter suite on 0.21.7, 0.23.1 and 1.1.0. |
 | 1.1.x | `>=0.21.3, <0.24` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop: Hermes 0.21.3 from source, Hermes 0.23.1 from Hermes' installer. Container: Hermes 0.21.3. Adapter suite: Hermes 0.21.7 and Hermes 0.23.1. |
 | 1.0.x | `>=0.21.3, <0.24` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop: Hermes 0.21.3 from source, Hermes 0.23.1 from Hermes' installer. Container: Hermes 0.21.3. Adapter suite: Hermes 0.21.7 and Hermes 0.23.1. |
 
@@ -13,10 +14,9 @@ are released together with the same version.
 
 Hermes 0.21.3 is the oldest supported host for installation, the first loop and the container, qualified on
 Python 3.11 to 3.13. The session archive requires Hermes 0.21.7 or newer; its second-interpreter tests use Python
-3.14. With Hermes' installer, installation and the first loop are also qualified on Hermes 0.23.1, the release
-that installer brings today.
+3.14. The installer and standalone adapter jobs cover Hermes 0.23.1 and 1.1.0.
 
-The adapter's own test suite is qualified on Hermes 0.21.7 and on Hermes 0.23.1. On Hermes 0.23.1 one run of
+On Hermes 0.23.1 one run of
 it, made as the hosted job makes it (Python 3.14, without the sidecar), passed 1714 of its tests, failed none and
 skipped 160; the job's skip accounting found each skip to be a test marked for something that job leaves out.
 Hermes 0.23.1 has one vault tool, `browser_vault`, with the fill as one of its actions; Hermes 0.21.7 has five,
@@ -34,13 +34,9 @@ those dependency markers lifted. That is a test setup, not the way a user instal
 
 Three ways are checked; the [install guide](INSTALL.md#install) has the commands.
 
-- **Hermes' installer as it comes** (Hermes 0.23.1 today) and `uv` on `PATH`. The environment this installer builds
-  has no pip; without `uv` `colonymind init` stops with `<Hermes python> has no pip and 'uv' is not on PATH;
-  install one of them to manage Hermes' environment`. The hosted checks set Hermes up this way on every change,
-  pinned with `--branch v0.23.1`, and run the install checks (install, upgrade twice, doctor, uninstall), recall
-  across two sessions, the first closed loop and the demo against that one Hermes home. The same four steps were
-  run in a container for this release, with Hermes on Python 3.14.9 and the sidecar on Python 3.12.16: all four
-  passed, the first closed loop with 28 of its 28 checks.
+- **Hermes' installer** pinned with `--branch v1.1.0` or `--branch v0.23.1`. Keep `uv` on `PATH` to install
+  the adapter in the managed environment. The CI matrix checks install, two upgrades, doctor, uninstall,
+  recall across two sessions, the first closed loop and the demo against one Hermes home per release.
 - **Hermes 0.22.7 with Hermes' installer** (`--branch v0.22.7`) and `uv` on `PATH`. This way is not part of the
   hosted checks: it was run once in a container for this release, in the same way and with the same result (all
   four steps passed, the first closed loop with 28 of its 28 checks).
@@ -57,12 +53,15 @@ Hermes' installer gives every Hermes home its own environment. The adapter is in
 - **Hermes.** `colonymind init` refuses a Hermes outside the release's range, and `colonymind doctor` reports it as a
   failed check. This installer range is not evidence that every version or feature inside it was qualified;
   the qualifications and the session archive's higher floor are stated above.
-  The version comes from `hermes-agent` package metadata. If metadata is exactly `0.0.0`,
-  the installer reads the owning Hermes checkout's `install-stamp.json` `baseVersion`.
-  For a PM-managed environment, `installs/<id>/inputs/.project-root` locates that checkout;
-  the runtime's separate `workspace` snapshot does not carry the stamp.
-  One source is read, the stamp only when metadata is `0.0.0`, and the version it gives must be a
-  release in `>=0.21.3,<0.24`. A missing, unreadable or unversioned stamp is refused. `init`, `upgrade` and `doctor` share this version read.
+  The plugin manifest can express only one interval. Its bounds include both supported lines.
+  The installer and doctor enforce the narrower selection in the table.
+- **Version identification.** The [Hermes 1.1.0 tag](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0)
+  reports `1.0.6` in its Python metadata, as do some older releases. For ambiguous metadata the installer
+  checks the owning checkout's `install-stamp.json` and reads its `baseVersion`. For a managed installation,
+  `installs/<id>/inputs/.project-root` identifies the checkout. With no stamp, a source install reporting
+  `1.0.6` needs the exact release revision `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, or the matching
+  project file fingerprint for an export without Git. Bare `1.0.6` is insufficient. Metadata `0.0.0`
+  requires a valid stamp. The same check runs for `init`, `upgrade` and `doctor`.
   Local versions such as `0.22.2+local.example` use the base release for this check;
   unversioned builds (`0.0.0`, including local versions) are refused.
 - **Python.** The sidecar accepts Python 3.11 to 3.13 and the adapter accepts Python 3.11 to 3.14
@@ -70,9 +69,7 @@ Hermes' installer gives every Hermes home its own environment. The adapter is in
 
 ## Checking your install
 
-The supported range ends below Hermes 0.24. `colonymind init` reads the version, refuses a Hermes outside the
-range before it writes anything, and says which: `Hermes 0.24.0 from Hermes install-stamp.json baseVersion
-(hermes-agent metadata 0.0.0) in <python> is outside the supported range >=0.21.3,<0.24`.
+An unsupported host fails the installer check before any changes. To check the detected version, run
 
     colonymind doctor
 
@@ -84,9 +81,9 @@ or a failure for one that involves the adapter.
 
 - Every change runs the sidecar suite and a fresh install of Hermes 0.21.3 (install, upgrade twice, uninstall) on Python 3.11 to
   3.13. Adapter tests use Hermes 0.21.7, including the marker adjustment described above on those interpreters.
-- Every change also sets Hermes 0.23.1 up with Hermes' own installer and runs the install checks, recall across
+- CI sets up Hermes 0.23.1 and 1.1.0 with Hermes' own installer and runs the install checks, recall across
   two sessions, the first closed loop and the demo against it, with the sidecar on Python 3.12.
-- Every change also runs the adapter tests against Hermes 0.23.1 on Python 3.14, without the sidecar, and
+- CI also runs the adapter tests against Hermes 0.23.1 and 1.1.0 on Python 3.14, without the sidecar, and
   accounts for every skip.
 - A daily job runs the adapter tests against the latest published Hermes release.
 - A second daily job runs the adapter tests against Hermes' development branch. It only warns: it shows a change

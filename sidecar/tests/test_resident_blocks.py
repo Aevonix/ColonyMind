@@ -36,11 +36,14 @@ def lines(prefix, count, width=90):
 
 
 def spill(text, directory, cap=HOST_CAP):
-    """What stock Hermes does with an over-cap memory context (``tools.hook_output_spill``, when Hermes is
-    installed; otherwise the same contract: a head, a tail and a path)."""
+    """Use the installed Hermes spill implementation or model the same head and tail contract."""
+    from colonymind_shared.hermes_compat import spill_module
+
     try:
-        from tools.hook_output_spill import spill_if_oversized
-    except ImportError:
+        spill_if_oversized = spill_module().spill_if_oversized
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"tools", "tools.hook_output_spill", "agent", "agent.hook_output_spill"}:
+            raise
         spill_if_oversized = None
     if spill_if_oversized is not None:
         return spill_if_oversized(text, session_id="blocks", source="memory prefetch", config={

@@ -63,8 +63,8 @@ def mind_tick():
     with kanban_db_connect.connect_closing() as conn:
         return {'created': kanban_db.create_task(conn, title='mind task', created_by='mind')}
 ticks.append(paired_body.run_tick(outbox=outbox, run_task=run_task, wait_seconds=5, arm_tick=mind_tick))
-from tools.send_message_tool import send_message_tool
-sent = json.loads(send_message_tool({'action': 'send', 'target': 'capture:p-03', 'message': 'hello p-03'}))
+from colonymind_shared.hermes_compat import send_module
+sent = json.loads(send_module().send_message_tool({'action': 'send', 'target': 'capture:p-03', 'message': 'hello p-03'}))
 report.update(job=[(j['id'], j.get('last_status')) for j in list_jobs()], task_id=task_id, ran=ran,
               outbox=paired_body.read_outbox(outbox), sent=sent, offset=paired_body.clock_offset(),
               clock=[before, after])

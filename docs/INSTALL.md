@@ -11,11 +11,9 @@ or newer. From 0.21.7 on, a complete stock Hermes install needs Python 3.14:
 Hermes and its adapter live in that environment, while the sidecar lives in its
 own Python 3.11 to 3.13 environment (3.12 recommended). See
 [compatibility](COMPATIBILITY.md) for the installer range and test qualifications.
-The installer accepts `>=0.21.3,<0.24` from package metadata, or from Hermes'
-`install-stamp.json` `baseVersion` when metadata is `0.0.0`. For PM-managed
-environments it reads the owning checkout recorded in `inputs/.project-root`,
-not the runtime workspace snapshot. `init`, `upgrade` and `doctor` share this
-read; a missing, unreadable or unversioned stamp is refused.
+ColonyMind 1.2 accepts Hermes 1.1.0 and 0.21.3 through 0.23.x. Use the official installer
+or the tagged source tree. Several releases report Python package version `1.0.6`, so keep the
+[release identification files](COMPATIBILITY.md#what-the-ranges-mean) intact.
 You also need `hermes` on `PATH` (pipx, uv or a venv all work) and one
 OpenAI-compatible chat endpoint, which Hermes already has.
 
@@ -23,20 +21,14 @@ OpenAI-compatible chat endpoint, which Hermes already has.
 
 ColonyMind needs a supported Hermes first. Three ways to one are checked.
 
-**Hermes' installer as it comes (Hermes 0.23.1 today).** Put `uv` on `PATH` as
-well: the environment this installer builds has no pip, and `colonymind init`
-installs the adapter there with `uv`.
+**Hermes 1.1.0 with the official installer.** Keep `uv` on `PATH` for adapter installation.
 
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --branch v1.1.0
 ```
 
-The hosted checks set Hermes up this way on every change, pinned with
-`--branch v0.23.1`, then run the install checks (install, upgrade twice, doctor,
-uninstall), recall across two sessions, the first closed loop and the demo
-against that one Hermes home. The same four steps were run in a container for
-this release, with Hermes on Python 3.14.9 and the sidecar on Python 3.12.16.
-All four passed, the first closed loop with 28 of its 28 checks.
+The CI installer matrix covers `--branch v1.1.0` and `--branch v0.23.1`. Both run install,
+two upgrades, doctor, uninstall, recall across sessions, the first closed loop and the demo.
 
 **Hermes 0.22.7 with Hermes' installer**, pinned with `--branch v0.22.7`, and
 `uv` on `PATH` as above:
@@ -60,11 +52,6 @@ python3 -m venv hermes-venv
 hermes-venv/bin/python -m pip install -e ./hermes-agent
 export PATH="$PWD/hermes-venv/bin:$PATH"
 ```
-
-Hermes 0.24 is outside the supported range. `colonymind init` refuses it before
-anything is written, in these words:
-`Hermes 0.24.0 from Hermes install-stamp.json baseVersion (hermes-agent metadata
-0.0.0) in <python> is outside the supported range >=0.21.3,<0.24`.
 
 Hermes' installer gives every Hermes home its own environment, so the adapter is
 installed once per Hermes home: `colonymind init --hermes-home <home>` installs it
@@ -774,3 +761,18 @@ uninstalls the adapter from Hermes' environment, unless another profile of
 that Hermes home still enables it. What is left is stock Hermes. The instance
 directory and its data are kept; delete it yourself when you no longer want
 them.
+
+## Install from source
+
+Use a clean checkout to build the sidecar and adapter together. With Hermes on `PATH`, run
+the following from the ColonyMind repository root. Use a fresh environment for the build.
+
+```bash
+uv build --wheel --python 3.12 --out-dir dist .
+uv build --wheel --python 3.12 --out-dir dist ./sidecar
+uv tool install --python 3.12 ./dist/colonymind-1.2.0-*.whl
+colonymind init --adapter-source ./dist/colonymind_hermes-1.2.0-*.whl
+colonymind doctor
+```
+
+Restart the Hermes gateway when it is idle. Keep the matching wheels for another Hermes home.

@@ -24,6 +24,16 @@ from colonymind import doctor, init
     ("0.23.99+local.example", (0, 23, 99), True),
     ("0.24.0", (0, 24, 0), False),
     ("0.24.0+local.example", (0, 24, 0), False),
+    ("1.0.0", (1, 0, 0), False),
+    ("1.0.5", (1, 0, 5), False),
+    ("1.0.6", (1, 0, 6), False),
+    ("1.0.6+local.example", (1, 0, 6), False),
+    ("1.0.7", (1, 0, 7), False),
+    ("1.1.0rc1", (0, 0, 0), False),
+    ("1.1.0", (1, 1, 0), True),
+    ("1.1.0+local.example", (1, 1, 0), True),
+    ("1.1.1", (1, 1, 1), False),
+    ("1.2.0", (1, 2, 0), False),
     ("0.0.0", (0, 0, 0), False),
     ("0.0.0+local.example", (0, 0, 0), False),
     ("", (0, 0, 0), False),
@@ -54,6 +64,15 @@ def test_attachment_and_doctor_agree_on_hermes_release(monkeypatch, version, rel
     ("0.0.0", "0.23.1", "0.23.1"),
     ("0.0.0", "0.24.0", None),
     ("0.0.0", "0.24.1", None),
+    ("0.0.0", "1.1.0", "1.1.0"),
+    ("1.0.6", "1.1.0", "1.1.0"),
+    ("1.0.6", "1.1.1", None),
+    ("1.0.6", "1.0.6", None),
+    ("1.0.6", "1.0.8", None),
+    ("1.0.6", "1.0.0", None),
+    ("1.0.6", "unreadable", None),
+    ("1.0.6", None, None),
+    ("1.1.0", None, "1.1.0"),
     ("0.0.0", None, None),
     ("0.0.0", "unreadable", None),
     ("0.0.0", "0.0.0", None),
@@ -79,7 +98,7 @@ def test_placeholder_metadata_uses_hermes_stamp(tmp_path, monkeypatch, metadata,
         if layout != "missing-root":
             root = tmp_path if layout == "outside-root" else checkout
             (state / "inputs" / ".project-root").write_text(str(root))
-        if layout not in {"installer", "borrowed-root"} and metadata == "0.0.0":
+        if layout not in {"installer", "borrowed-root"} and metadata in {"0.0.0", "1.0.6"}:
             expected = None
     # Unrelated stamps must never rescue a missing/unreadable install stamp.
     for unrelated in (tmp_path, home):
@@ -135,12 +154,47 @@ def __getattr__(name):
         assert init.SUPPORTED_HERMES_RANGE in str(failure.value)
         result = doctor.check_hermes_version()
         assert result.status == doctor.FAIL and result.detail == str(failure.value)
-        if stamp in {"0.21.2", "0.24.0", "0.24.1"} and layout in {"checkout", "installer", "borrowed-root"}:
+        if (stamp in {"0.21.2", "0.24.0", "0.24.1", "1.0.0", "1.1.1"}
+                and layout in {"checkout", "installer", "borrowed-root"}):
             assert stamp in result.detail and init.SUPPORTED_HERMES_RANGE in result.detail
             assert f"Hermes {stamp} from Hermes install-stamp.json baseVersion" in result.detail
+            assert f"hermes-agent metadata {metadata}" in result.detail
             assert "is outside the supported range" in result.detail
-    if metadata != "0.0.0":
+    if metadata not in {"0.0.0", "1.0.6"}:
         assert all("hermes_cli" not in command[-1] for command in commands)
+
+
+@pytest.mark.parametrize("revision,project,accepted", [
+    ("064c0c9df2d1df27a813b5978bcd11fd757dcb2d", b"v1.1.0", True),
+    ("b" * 40, b"v1.1.0", False),
+    (None, b"v1.1.0", True),
+    (None, b"v1.0.8", False),
+])
+def test_unstamped_source_with_ambiguous_metadata(tmp_path, monkeypatch, revision, project, accepted):
+    root = tmp_path / "hermes"
+    (root / "hermes_cli").mkdir(parents=True)
+    (root / "hermes_cli/__init__.py").touch()
+    if revision:
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".git/HEAD").write_text(revision + "\n")
+    (root / "pyproject.toml").write_bytes(project)
+    monkeypatch.setattr(init, "HERMES_110_PROJECT_SHA256", hashlib.sha256(b"v1.1.0").hexdigest())
+
+    def run(command, **kwargs):
+        if "m.version(" in command[-1]:
+            return subprocess.CompletedProcess(command, 0, "1.0.6\n", "")
+        code = f"import sys; sys.path.insert(0, {str(root)!r}); " + command[-1]
+        return subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, **kwargs)
+
+    monkeypatch.setattr(init, "_run", run)
+    monkeypatch.setattr(doctor, "_hermes_python", lambda: Path(sys.executable))
+    if accepted:
+        assert init.resolve_hermes_python(sys.executable, None)[1] == "1.1.0"
+        assert doctor.check_hermes_version().status == doctor.PASS
+    else:
+        with pytest.raises(init.InitError, match="cannot verify Hermes release"):
+            init.resolve_hermes_python(sys.executable, None)
+        assert doctor.check_hermes_version().status == doctor.FAIL
 
 
 @pytest.mark.parametrize("defect", ["commit", "updateMechanism", "zero", "mechanism", "light", "stale-git"])

@@ -93,8 +93,6 @@ def _fixture(*, start_threads=False):
     from gateway.run import GatewayRunner
     from gateway.session import SessionSource, build_session_key
     from gateway.session_context import set_session_vars
-    from tools import async_delegation
-    from tools.process_registry_notifications import format_process_notification
     from hands_fake_hermes import FakeContext, FakeController, FakeHermes, load_hands
 
     class Agent(InterruptControlMixin):
@@ -181,6 +179,9 @@ def _fixture(*, start_threads=False):
             return next((row for row in rows if path.endswith(row["id"])), {"hands": rows})
 
     package = load_hands()
+    native_compat = importlib.import_module(package.__name__ + ".native_compat")
+    async_delegation = native_compat.module("background")
+    format_process_notification = native_compat.module("notifications").format_process_notification
     dispatch = importlib.import_module(package.__name__ + ".dispatch")
     budgets = importlib.import_module(package.__name__ + ".budgets")
     front = importlib.import_module(package.__name__ + ".front")
@@ -197,7 +198,7 @@ def _fixture(*, start_threads=False):
     agent, adapter = Agent(), Adapter()
     source = SessionSource(platform=Platform.SMS, chat_id="owner-chat", chat_type="dm", user_id="owner")
     key = build_session_key(source)
-    native.async_module._db_path = async_delegation._db_path
+    native.async_module = async_delegation
     completion_events = []
     for n, item in enumerate(client.items, 1):
         delegation_id = f"delegation-{n}"

@@ -69,7 +69,7 @@ def test_ci_runs_colonymind_on_every_python_it_accepts():
     """
     jobs = _workflow("ci.yml")["jobs"]
     adapter_versions = set()
-    sidecar_free = ("hermes-adapter-py314", "hermes-adapter-hermes023")
+    sidecar_free = ("hermes-adapter-py314", "hermes-adapter-release")
     names = (*INTERPRETER_JOBS, *sidecar_free)
     for name in names:
         job = jobs[name]
@@ -105,7 +105,10 @@ def test_ci_proves_a_hermes_that_its_own_installer_set_up():
     assert job["env"] == {"DIST_DIR": "${{ github.workspace }}/dist"}
     runs = [step.get("run", "") for step in job["steps"]]
     [installer] = [run for run in runs if "hermes-agent.nousresearch.com/install.sh" in run]
-    assert "--branch v0.23.1" in installer
+    assert job["strategy"]["matrix"]["hermes"] == ["v0.23.1", "v1.1.0"]
+    assert job["strategy"]["fail-fast"] is False
+    assert '--branch "$HERMES_TAG"' in installer
+    assert any(step.get("env", {}).get("HERMES_TAG") == "${{ matrix.hermes }}" for step in job["steps"])
     assert "HERMES_INSTALLER_HOME=${HOME}/.hermes" in installer and '>> "${GITHUB_ENV}"' in installer
     assert "HERMES_SRC=${HOME}/.hermes/hermes-agent" in installer and '>> "${GITHUB_PATH}"' in installer
     assert any("pip install 'uv==" in run for run in runs[:runs.index(installer)])
@@ -115,10 +118,10 @@ def test_ci_proves_a_hermes_that_its_own_installer_set_up():
     assert not any("env" in step for step in job["steps"][-4:])
 
 
-def test_ci_installs_hermes_023_for_the_adapter_suite_with_hermes_own_overrides():
+def test_ci_installs_hermes_releases_for_the_adapter_suite_with_hermes_own_overrides():
     """pip cannot resolve Hermes 0.23.1's own pins; the job resolves as Hermes' installer does, with uv and the
     override list of the checkout, and accepts no dependency conflict but the one Hermes ships with."""
-    job = _workflow("ci.yml")["jobs"]["hermes-adapter-hermes023"]
+    job = _workflow("ci.yml")["jobs"]["hermes-adapter-release"]
     assert job["needs"] == "artifacts" and _setup_python(job) == "3.14"
     [install] = [step["run"] for step in job["steps"] if "install" in step.get("name", "").lower()]
     assert '["tool"]["uv"]["override-dependencies"]' in install
@@ -135,7 +138,8 @@ def test_matrix_jobs_upload_one_artifact_per_python():
                 continue
             for step in job.get("steps", []):
                 if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
-                    assert "matrix.python-version" in step["with"]["name"], f"{path.name}:{name}"
+                    label = "matrix.hermes" if name == "hermes-adapter-release" else "matrix.python-version"
+                    assert label in step["with"]["name"], f"{path.name}:{name}"
 
 
 def test_ci_uses_reviewed_stock_s_for_imports_and_source_checks():
@@ -145,12 +149,18 @@ def test_ci_uses_reviewed_stock_s_for_imports_and_source_checks():
     source_checks = ast.parse((ROOT / "tests/hermes_adapter/hermes_source.py").read_text())
     [pins] = [ast.literal_eval(node.value) for node in source_checks.body if isinstance(node, ast.Assign)
               and any(isinstance(target, ast.Name) and target.id == "PINS" for target in node.targets)]
-    for name in ("HERMES_REF_ADAPTER_SUITE", "HERMES_REF_ADAPTER_SUITE_023"):
+    releases = workflow["jobs"]["hermes-adapter-release"]["strategy"]
+    assert releases["fail-fast"] is False
+    assert releases["matrix"]["include"] == [
+        {"hermes": "v0.23.1", "pin": "HERMES_REF_ADAPTER_SUITE_023"},
+        {"hermes": "v1.1.0", "pin": "HERMES_REF_ADAPTER_SUITE_110"},
+    ]
+    for name in ("HERMES_REF_ADAPTER_SUITE", "HERMES_REF_ADAPTER_SUITE_023", "HERMES_REF_ADAPTER_SUITE_110"):
         assert workflow["env"][name] in {revision for revision, tree in pins.values()}, name
     assert "HERMES_SOURCE_ROOT" not in workflow["env"]
     assert workflow["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
     for name in ("fresh-install", "get-started", "python", "hermes-adapter", "hermes-adapter-py314",
-                 "hermes-adapter-hermes023"):
+                 "hermes-adapter-release"):
         job = workflow["jobs"][name]
         steps = job["steps"]
         [checkout] = [step["with"] for step in steps
@@ -158,7 +168,7 @@ def test_ci_uses_reviewed_stock_s_for_imports_and_source_checks():
         expected_ref = {
             "hermes-adapter": "${{ env.HERMES_REF_ADAPTER_SUITE }}",
             "hermes-adapter-py314": "${{ env.HERMES_REF_ADAPTER_SUITE }}",
-            "hermes-adapter-hermes023": "${{ env.HERMES_REF_ADAPTER_SUITE_023 }}",
+            "hermes-adapter-release": "${{ env[matrix.pin] }}",
         }.get(name, "${{ env.HERMES_REF }}")
         assert checkout["ref"] == expected_ref, name
         assert checkout["path"] == ".qualification/hermes", name
@@ -410,11 +420,13 @@ def test_the_compatibility_table_matches_what_this_tree_enforces():
     newest = max(rows, key=lambda row: tuple(int(part) for part in row[0].split(".")[:2]))
     assert rows[0] is newest, "the newest release goes first"
     _, hermes, python, *_ = newest
-    assert hermes.replace("`", "").replace(" ", "") == SUPPORTED_HERMES_RANGE
+    assert hermes.replace("`", "").replace(" ", "") == SUPPORTED_HERMES_RANGE.replace(" ", "")
     adapter = tomllib.loads((ROOT / "pyproject.toml").read_text())
     manifest = yaml.safe_load((ROOT / "plugins/hermes-plugin/plugin.yaml").read_text())
-    assert adapter["tool"]["colonymind"]["requires-hermes"] == SUPPORTED_HERMES_RANGE
-    assert manifest["requires_hermes"] == SUPPORTED_HERMES_RANGE
+    # Hermes accepts only a conjunction of comparators. Its manifest covers the
+    # bounds of both installer ranges, while init and doctor enforce the gap.
+    assert adapter["tool"]["colonymind"]["requires-hermes"] == manifest["requires_hermes"]
+    assert manifest["requires_hermes"] == ">=0.21.3,<1.1.1"
     sidecar_python, hermes_python = python.split("; ")
     assert re.findall(r"3\.\d+", sidecar_python) == _supported_pythons()
     assert hermes_python == "Hermes: 3.14 from 0.21.7"

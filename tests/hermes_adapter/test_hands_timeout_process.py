@@ -15,12 +15,14 @@ def test_child_timeout_semantics_l_s(setup, monkeypatch, progressing):
     """Run the actual native wait with deterministic time and an unfinished worker."""
     revision = assert_supported_source()
     monkeypatch.syspath_prepend(str(HERMES_ROOT))
-    native_run = importlib.import_module('tools.delegate_tool_child_run')
-    delegate = importlib.import_module('tools.delegate_tool')
-    pool = importlib.import_module('tools.daemon_pool')
-    native_async = importlib.import_module('tools.async_delegation')
-    assert_source_module(native_run)
     runtime, native, client = setup
+    compat = importlib.import_module(runtime.__module__).native_compat
+    native_run = compat.module('child_run')
+    split = native_run.__name__ == 'agent.subagents.child_run'
+    delegate = native_run if split else compat.module('spawn')
+    pool = importlib.import_module('agent.daemon_pool' if split else 'tools.daemon_pool')
+    native_async = compat.module('background')
+    assert_source_module(native_run)
     runtime.dispatch_tasks([{'goal':'bounded work'}], parent=Parent())
     hand = runtime.registry.all()[0]
     hand.plan['budgets']['wall_seconds'] = 12
@@ -39,7 +41,7 @@ def test_child_timeout_semantics_l_s(setup, monkeypatch, progressing):
     monkeypatch.setattr(delegate, '_get_subagent_approval_callback', lambda:None)
     monkeypatch.setattr(native_run, '_signal_child_stop', lambda child:None)
     deferred = []
-    monkeypatch.setattr(native_run, '_defer_close_after_timeout', lambda child, future:deferred.append(child))
+    monkeypatch.setattr(native_run, '_defer_close_after_timeout', lambda child, future, **kwargs:deferred.append(child))
 
     class Future:
         def done(self):
@@ -85,6 +87,11 @@ def test_child_timeout_semantics_l_s(setup, monkeypatch, progressing):
         run.heartbeat = SimpleNamespace(settled=Settled(), stale_threshold_seconds=None)
     result, entry, close_deferred = run.await_child()
     assert result is None and entry['status'] == 'timeout' and close_deferred
+    if split:
+        # 1.1 defers registration of the close callback until cleanup.
+        assert run.deferred_future is not None
+        run.cleanup(heartbeat=SimpleNamespace(stop=lambda: None), child_pool=None,
+                    leased_cred_id=None, close_deferred=close_deferred)
     assert deferred == [child] and not child.closed
     if revision in {'S', 'S217'} and progressing:
         assert clock.now == 30

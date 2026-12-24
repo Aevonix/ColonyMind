@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "colonymind-hermes"
-version = "1.1.0"
+version = "1.2.0"
 description = "ColonyMind's adapter and memory provider for stock Hermes. A mind for Hermes agents: persistent memory, commitments, initiative and measured autonomy"
 readme = "docs/HERMES-ADAPTER.md"
 requires-python = ">=3.11,<3.15"
@@ -65,7 +65,7 @@ markers = [
 ]
 
 [tool.colonymind]
-requires-hermes = ">=0.21.3,<0.24"
+requires-hermes = ">=0.21.3,<1.1.1"
 
 # Start with runtime errors, not a repository-wide formatting/style migration.
 [tool.ruff]

@@ -86,7 +86,11 @@ ADAPTER_DISTRIBUTION = "colonymind-hermes"
 HERMES_DISTRIBUTION = "hermes-agent"
 SUPPORTED_HERMES_MIN = (0, 21, 3)
 SUPPORTED_HERMES_MAX_EXCLUSIVE = (0, 24, 0)
-SUPPORTED_HERMES_RANGE = ">=0.21.3,<0.24"
+SUPPORTED_HERMES_RANGE = ">=0.21.3,<0.24 or ==1.1.0"
+# Tags v1.0.7, v1.0.8 and v1.1.0 all report 1.0.6. For unversioned
+# source archives the v1.1.0 tag's pyproject.toml distinguishes the three.
+HERMES_110_METADATA = "1.0.6"
+HERMES_110_PROJECT_SHA256 = "68124a3bd37cc57d2600be457b7b2e818da4bda95f2b67b34c6bf499560a279e"
 WORKER_PROFILE = "colonymind-act"
 PROTECTED_PATTERNS = (CONFIG_FILE, IDENTITY_FILE, KEY_FILE)
 PLUGIN_NAME = "colonymind"
@@ -138,7 +142,7 @@ def parse_version(text: str) -> tuple[int, ...]:
 
 def hermes_version_supported(version: str) -> bool:
     parsed = parse_version(version)
-    return SUPPORTED_HERMES_MIN <= parsed < SUPPORTED_HERMES_MAX_EXCLUSIVE
+    return SUPPORTED_HERMES_MIN <= parsed < SUPPORTED_HERMES_MAX_EXCLUSIVE or parsed == (1, 1, 0)
 
 
 def find_hermes_executable(explicit: str | None = None) -> Path | None:
@@ -255,18 +259,19 @@ def python_of_executable(executable: Path) -> Path | None:
 
 
 def hermes_python_version(python: Path) -> str | None:
-    """Read package metadata, or Hermes' own install stamp for placeholder metadata."""
+    """Resolve the selected install's release, including Hermes' placeholder package versions."""
     result = _run([python, "-I", "-c",
                    "import importlib.metadata as m; print(m.version('hermes-agent'))"], timeout=60)
     if result.returncode != 0:
         return None
-    version = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else None
-    if version != "0.0.0":
-        return version
+    metadata = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else None
+    if metadata not in ("0.0.0", HERMES_110_METADATA):
+        return metadata
     # PM's venv imports a workspace snapshot without the checkout's stamp.
     # Its inputs/.project-root records the checkout that owns that environment
     # (pm.environments.record_activation_inputs). Do not search other homes.
-    stamp = _run([python, "-I", "-c", """
+    probe = f"metadata = {metadata!r}\nproject_sha256 = {HERMES_110_PROJECT_SHA256!r}\n"
+    stamp = _run([python, "-I", "-c", probe + """
 import importlib.util
 import hashlib
 import json
@@ -281,7 +286,21 @@ if (prefix.name == 'venv' and prefix.parent.parent.name == 'environments'
     root = Path((state / 'inputs' / '.project-root').read_text(encoding='utf-8')).resolve()
     if hashlib.sha256(str(root).encode('utf-8')).hexdigest()[:16] != state.name:
         raise ValueError('Hermes checkout does not match its install key')
-data = json.loads((root / 'install-stamp.json').read_text(encoding='utf-8-sig'))
+try:
+    data = json.loads((root / 'install-stamp.json').read_text(encoding='utf-8-sig'))
+except FileNotFoundError:
+    if metadata == '0.0.0':
+        raise
+    # Use the exact revision even for shallow, tagless clones. Only an
+    # unstamped export with no Git history needs the project fingerprint.
+    if (root / '.git').exists():
+        head = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True, timeout=30)
+        if head.strip() != '064c0c9df2d1df27a813b5978bcd11fd757dcb2d':
+            raise ValueError('checkout does not match Hermes v1.1.0')
+    elif hashlib.sha256((root / 'pyproject.toml').read_bytes()).hexdigest() != project_sha256:
+        raise ValueError('source export does not match Hermes v1.1.0')
+    print('1.1.0')
+    sys.exit()
 # Mirror version_info._stamp_version_info's provenance requirements. Reading
 # this exact path never consults the caller's HERMES_INSTALL_ROOT override.
 commit = data.get('commit')
@@ -299,8 +318,11 @@ if data.get('source') == 'git' and (root / '.git').exists():
 print(data.get('baseVersion') or '0.0.0')
 """], timeout=60)
     version = stamp.stdout.strip().splitlines()[-1] if stamp.stdout.strip() else None
-    source = f"Hermes install-stamp.json baseVersion (hermes-agent metadata 0.0.0) in {python}"
+    source = f"Hermes install-stamp.json baseVersion (hermes-agent metadata {metadata}) in {python}"
     if stamp.returncode != 0 or not version or parse_version(version) == (0, 0, 0):
+        if metadata == HERMES_110_METADATA:
+            raise InitError(f"cannot verify Hermes release from stamp or checkout in {python} "
+                            f"(hermes-agent metadata {metadata}); supported range {SUPPORTED_HERMES_RANGE}")
         raise InitError(f"no version could be read from Hermes' install stamp through {python}; "
                         f"supported range {SUPPORTED_HERMES_RANGE}")
     if not hermes_version_supported(version):

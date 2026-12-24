@@ -44,19 +44,19 @@ def test_mind_result_reporting_does_not_publish_missing_creation_authority(
 @pytest.fixture
 def terminal_report(lane, monkeypatch):
     from agent.tool_executor import _ToolCallRef, _blocked_tool_result
-    import model_tools
+    from hermes_cli import lifecycle
 
     gate, _ = lane
     sent, delivered = [], []
     monkeypatch.setattr(gate.client, "post", lambda route, **kw: sent.append((route, kw["json"])), raising=False)
 
-    def deliver(**kw):
+    def deliver(name, **kw):
+        assert name == "post_tool_call"
         delivered.append(kw["status"])
-        gate.post_tool_call(kw["function_name"], kw["function_args"], kw["result"],
-                            session_id=kw["session_id"], task_id=kw["task_id"], tool_call_id=kw["tool_call_id"],
-                            status=kw["status"])
+        gate.post_tool_call(**kw)
 
-    monkeypatch.setattr(model_tools, "_emit_post_tool_call_hook", deliver)
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "post_tool_call")
+    monkeypatch.setattr(lifecycle, "invoke_hook", deliver)
 
     def report(session, task, call, tool, args, value, *, blocked=False):
         ref = _ToolCallRef(tool, args, task, call, [])
@@ -136,10 +136,7 @@ def test_unrecorded_final_veto_cannot_later_report_as_mind(lane, monkeypatch, te
 
 
 @pytest.mark.parametrize("standing", ["unknown", "guest"])
-def test_mind_result_reporting_respects_retained_session_snapshot(lane, monkeypatch, standing):
-    from agent.tool_executor import _ToolCallRef, _blocked_tool_result
-    import model_tools
-
+def test_mind_result_reporting_respects_retained_session_snapshot(lane, monkeypatch, terminal_report, standing):
     gate, sessions = lane
     task, session, call = ["marker-" + str(uuid4()) for _ in range(3)]
     monkeypatch.setenv("HERMES_KANBAN_TASK", task)
@@ -150,8 +147,6 @@ def test_mind_result_reporting_respects_retained_session_snapshot(lane, monkeypa
     assert observed.inherited_standing == standing
     sessions.standings.put("kanban", task, "mind", "worker")
     assert gate.standing(session, task)[0] == standing
-    sent = []
-    monkeypatch.setattr(gate.client, "post", lambda route, **kw: sent.append((route, kw["json"])), raising=False)
     args = {"action": "create"}
     error = call
     if standing == "unknown":
@@ -161,20 +156,7 @@ def test_mind_result_reporting_respects_retained_session_snapshot(lane, monkeypa
     # Guest covers missing pre-hook evidence; unknown covers a genuine final veto.
     key = gate._creator_key(session, task, "cronjob_manage", call)
     assert sessions.standings.get("creation", key) is None
-    delivered = []
-
-    def deliver(**kw):
-        delivered.append(kw["status"])
-        gate.post_tool_call(kw["function_name"], kw["function_args"], kw["result"],
-                            session_id=kw["session_id"], task_id=kw["task_id"], tool_call_id=kw["tool_call_id"],
-                            status=kw.get("status"))
-
-    monkeypatch.setattr(model_tools, "_emit_post_tool_call_hook", deliver)
-    _blocked_tool_result(SimpleNamespace(session_id=session),
-                         _ToolCallRef("cronjob_manage", args, task, call, []),
-                         block_body={"error": error}, block_error_type="plugin_block", guardrail_decision=None)
-    assert delivered == ["blocked"]
-    assert sent == []
+    assert terminal_report(session, task, call, "cronjob_manage", args, error, blocked=True) == []
 
 
 @pytest.mark.parametrize("standing", ["owner", "guest", "unknown"])

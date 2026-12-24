@@ -44,6 +44,7 @@ def test_plugin_registers_only_stock_seams(home, sidecar):
     prelude = PRELUDE.replace("manager.discover_and_load(force=True)", """
 import colonymind_hermes
 from colonymind_hermes.client import ColonyMindClient
+import httpx
 registration_threads = []
 original_registration = colonymind_hermes.register
 def observed_registration(context):
@@ -56,7 +57,19 @@ def observed_request(self, method, path, **kwargs):
     network_threads.append((path, threading.get_ident(), threading.current_thread().name))
     return original_request(self, method, path, **kwargs)
 ColonyMindClient.request = observed_request
+# The archive worker polls with its own async client. Wait for the first
+# response so the registration check cannot race the worker's startup.
+polled = threading.Event()
+original_send = httpx.AsyncClient.send
+async def observed_send(self, request, **kwargs):
+    network_threads.append((request.url.path, threading.get_ident(), threading.current_thread().name))
+    response = await original_send(self, request, **kwargs)
+    if request.url.path == "/v1/host/sessions/archive/plans":
+        polled.set()
+    return response
+httpx.AsyncClient.send = observed_send
 manager.discover_and_load(force=True)
+assert polled.wait(5), network_threads
 """)
     result = probe('''
 from tools.registry import registry
@@ -85,7 +98,10 @@ emit(hooks=hooks, middleware=middleware, valid=[h for h in hooks if h not in VAL
     assert all(ident not in result["registration_threads"] for _, ident, _ in result["network_threads"])
     assert all(name == "colonymind-activity" for path, _, name in result["network_threads"]
                if path == "/v1/host/activity/snapshot")
-    assert all(r["path"] in {"/v1/mind/state", "/v1/host/activity/snapshot"} for r in sidecar.requests)
+    plans = "/v1/host/sessions/archive/plans"
+    assert [name for path, _, name in result["network_threads"] if path == plans] == ["colonymind-session-archive"]
+    assert [(r["method"], r["query"]) for r in sidecar.requests if r["path"] == plans] == [("GET", {"wait": "25"})]
+    assert {r["path"] for r in sidecar.requests} <= {"/v1/mind/state", "/v1/host/activity/snapshot", plans}
 
 
 def test_registration_reads_key_file_and_sidecar_url(home, sidecar):

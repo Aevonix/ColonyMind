@@ -20,8 +20,9 @@ env:
   # Stock Hermes v0.21.7, for both adapter jobs: the release the adapter suite is qualified on (the suite and the
   # adapter's archive child use interfaces that 0.21.7 introduced), and the first whose requires-python admits 3.14.
   HERMES_REF_ADAPTER_SUITE: 71d34bad1045610252eda02ee79549436896e784
-  # Stock Hermes v0.23.1, the release Hermes' own installer brings today: the adapter suite runs on it as well.
+  # Reviewed stock releases for the Python 3.14 adapter matrix.
   HERMES_REF_ADAPTER_SUITE_023: 3b421578588243f920886e6fe79a6faa87ea026e
+  HERMES_REF_ADAPTER_SUITE_110: 064c0c9df2d1df27a813b5978bcd11fd757dcb2d
 
 jobs:
   # Every workflow file: expressions, contexts and action inputs, and the shell of each run step through the
@@ -161,6 +162,10 @@ jobs:
   # environment (it has no pip) and uv on PATH. Then the four proof steps of fresh-install, through the same
   # scripts: they read HERMES_INSTALLER_HOME and use that home in place of a Hermes they would build themselves.
   fresh-install-installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        hermes: [v0.23.1, v1.1.0]
     runs-on: ubuntu-latest
     needs: artifacts
     env:
@@ -180,10 +185,12 @@ jobs:
           python-version: "3.12"
       - name: Install uv, with which colonymind init reaches an environment that has no pip
         run: python -m pip install 'uv==0.11.31'
-      - name: Set up Hermes 0.23.1 with Hermes' installer
+      - name: Set up stock Hermes with its own installer
+        env:
+          HERMES_TAG: ${{ matrix.hermes }}
         run: |
           curl -fsSL https://hermes-agent.nousresearch.com/install.sh -o "${RUNNER_TEMP}/hermes-install.sh"
-          bash "${RUNNER_TEMP}/hermes-install.sh" --branch v0.23.1
+          bash "${RUNNER_TEMP}/hermes-install.sh" --branch "$HERMES_TAG"
           "${HOME}/.local/bin/hermes" --version
           # For the steps below: the installer's launcher on PATH, its one Hermes home and its checkout.
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
@@ -355,8 +362,16 @@ jobs:
           name: hermes-adapter-results-py3.14
           path: '*-results*.xml'
 
-  # The adapter suite on stock Hermes 0.23.1: Python 3.14 and no sidecar, as hermes-adapter-py314 runs it on 0.21.7.
-  hermes-adapter-hermes023:
+  # Test the two newer hosts on their native interpreter without installing a sidecar.
+  hermes-adapter-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - hermes: v0.23.1
+            pin: HERMES_REF_ADAPTER_SUITE_023
+          - hermes: v1.1.0
+            pin: HERMES_REF_ADAPTER_SUITE_110
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: artifacts
@@ -372,7 +387,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: NousResearch/hermes-agent
-          ref: ${{ env.HERMES_REF_ADAPTER_SUITE_023 }}
+          ref: ${{ env[matrix.pin] }}
           path: .qualification/hermes
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -423,7 +438,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hermes-adapter-results-hermes023
+          name: hermes-adapter-results-${{ matrix.hermes }}
           path: '*-results*.xml'
 
   python:

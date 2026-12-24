@@ -71,7 +71,8 @@ def test_authorized_secret_call_keeps_existing_behavior(monkeypatch, secrets_gua
 
 
 def test_partial_send_is_recorded_without_duplicate_retry(monkeypatch, tmp_path):
-    from tools import send_message_tool as native
+    from colonymind_shared.hermes_compat import send_module
+    native = send_module()
     detail = {'success': False, 'partial_success': True, 'message_id': 'sent-1',
               'error': 'Delivery incomplete: one attachment dropped', 'media_dropped': ['fixture.png']}
     calls = []
@@ -97,7 +98,8 @@ def test_partial_send_is_recorded_without_duplicate_retry(monkeypatch, tmp_path)
 @pytest.mark.parametrize('detail', [{'success': False, 'error': 'unknown target'},
                                    {'success': False, 'partial_success': False, 'error': 'unknown target'}])
 def test_failed_send_stays_failed(monkeypatch, detail):
-    from tools import send_message_tool as native
+    from colonymind_shared.hermes_compat import send_module
+    native = send_module()
     monkeypatch.setattr(native, 'send_message_tool', lambda args: detail)
     assert send_message('telegram:fixture', 'words')['result'] == 'failed'
     assert Answers._succeeded(detail) is False

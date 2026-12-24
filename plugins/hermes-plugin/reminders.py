@@ -103,12 +103,12 @@ class Reminders:
             raise ValueError("the reminder time has already passed; choose a smaller lead")
         from cron.scheduler import create_job_with_scheduler_registration
         from cron import scheduler_delivery
-        from tools.cronjob_job_args import _origin_from_env
+        from colonymind_shared.hermes_compat import cron_args_module
         # Only hosts that reject non-push origins can route an API reminder to the home target.
         delivery = {"deliver": "origin"} if hasattr(scheduler_delivery, "_NON_PUSH_ORIGIN_PLATFORMS") else {}
         job = create_job_with_scheduler_registration(
             prompt=f"Deliver this reminder to the owner word for word, nothing else: {_text(current)}",
-            schedule=run_at.isoformat(), name=JOB_NAME, repeat=1, origin=_origin_from_env(),
+            schedule=run_at.isoformat(), name=JOB_NAME, repeat=1, origin=cron_args_module()._origin_from_env(),
             attach_to_session=True, **delivery)
         return {**_view(job), "deadline_at": current["deadline_at"], "run_at": run_at.isoformat(),
                 "scheduling_confirmed": True}

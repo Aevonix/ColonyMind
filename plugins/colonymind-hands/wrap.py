@@ -100,7 +100,9 @@ def install(runtime):
                 tasks = [{'goal':values.get('goal'), 'context':values.get('context') or ''}]
             if selector is not None:
                 tasks = [{**task, 'hand': task.get('hand', selector)} for task in tasks]
-            result = runtime.dispatch_tasks(tasks, parent=parent,
+            # 1.1 supplies the call ID directly. A parallel pre-hook may
+            # already have replaced the session's last observed ID.
+            result = runtime.dispatch_tasks(tasks, parent=parent, tool_call_id=values.get('request_id'),
                 native_options={k:values[k] for k in ('output_schema','images') if values.get(k) is not None})
             return json.dumps(result)
         except Exception as exc:

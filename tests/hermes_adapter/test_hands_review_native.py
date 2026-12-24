@@ -107,8 +107,15 @@ def _queued_followup_probe():
             from gateway.session_state import SessionState
             return slots.setdefault(key, SessionState())
 
-        runner = NS(_MAX_INTERRUPT_DEPTH=10, _is_goal_continuation_event=lambda event: False,
-            _session_state=session_state,
+        from gateway.run_busy import GatewayBusySessionMixin
+        from unittest.mock import AsyncMock
+
+        class Runner(GatewayBusySessionMixin, NS):
+            pass
+
+        runner = Runner(_MAX_INTERRUPT_DEPTH=10, _followup_superseded=lambda *args: False,
+            _reply_is_private=lambda event: False, _rotate_durable_active_turn=AsyncMock(return_value=True),
+            _is_goal_continuation_event=lambda event: False, _session_state=session_state,
             _session_key_for_source=lambda source: "route", _prepare_profile_scoped_inbound_message_text=prepare,
             _pinned_channel_inputs=lambda key, prompt, source, **kwargs: (prompt, source),
             _reply_anchor_for_event=lambda event: None, _adapter_for_source=lambda source: None,
@@ -116,7 +123,8 @@ def _queued_followup_probe():
             _refresh_agent_cache_message_count=noop, _run_agent=run_agent,
             _run_agent_deliver_first_response=noop)
         turn = NS(source=injected.source, session_id="owner-session", session_key="route", run_generation=3,
-            _interrupt_depth=0, history=[], _status_thread_metadata={}, context_prompt="Assistant", result_holder=[{}])
+            _interrupt_depth=0, history=[], _cleanup_adapter=None, _cleanup_msg_ids=[], _cleanup_progress=False,
+            _status_thread_metadata={}, context_prompt="Assistant", result_holder=[{}])
         asyncio.run(GatewayTurnMixin._run_agent_queued_followup(runner, turn, None, injected.text, injected,
             "Owner answer", {"completed": True, "messages": []}, None))
         assert observations == [True]
@@ -171,7 +179,7 @@ def _native_probe(api_mode, streaming, *, held=False):
     usage_notes = []
     agent = NS(
         api_mode=api_mode, provider="test-provider", model="test-model", base_url="https://model.invalid/v1",
-        session_id="owner-session", platform="sms", _disable_streaming=not streaming,
+        session_id="owner-session", platform="sms", _session_db=None, _disable_streaming=not streaming,
         _has_stream_consumers=lambda: streaming, _get_transport=lambda: transport,
         _interruptible_streaming_api_call=forbidden, _interruptible_api_call=forbidden,
         _model_request_active=threading.Event(), _pending_redirect_lock=threading.RLock(),
@@ -252,7 +260,7 @@ def _check_complete_native_turn(forbidden, *, held=False, runtime=None, dispatch
         agent._interruptible_streaming_api_call = forbidden
         agent._interruptible_api_call = forbidden
         if held:
-            from tools.delegate_tool_results import _run_child_lifecycle
+            _run_child_lifecycle = dispatch.native_compat.module("results")._run_child_lifecycle
             import hermes_cli.plugins as native_plugins
 
             records = []

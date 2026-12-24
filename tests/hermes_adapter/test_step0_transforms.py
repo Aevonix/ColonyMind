@@ -22,7 +22,6 @@ def native(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     from agent import turn_finalizer
-    from hermes_state import SessionDB
     assert_source_module(turn_finalizer)
     # The pinned host's own fixture implements the finalizer's agent protocol.
     path = HERMES_ROOT / "tests/agent/test_turn_finalizer_final_response_persistence.py"
@@ -31,16 +30,39 @@ def native(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     agent = module.FakeAgent()
     agent.session_id, agent.platform = "owner-session", "sms"
-    database = SessionDB(db_path=tmp_path / "state.db")
-    database.create_session(agent.session_id, source="sms")
+    if hasattr(module, "storage_handle"):
+        # Hermes 1.1 exposes transcript replacement through its storage API.
+        from persistence.conversation.messages import NewMessage, ReplaceMode
+        from persistence.conversation.sessions import NewSession
+        database = module.storage_handle(tmp_path)
+        database.sessions.create(NewSession(session_id=agent.session_id, source="sms"))
+
+        def replay():
+            return [row.as_openai_message() for row in database.messages.read_conversation(agent.session_id)]
+
+        def replace(messages):
+            database.messages.replace_transcript(
+                agent.session_id, [NewMessage.from_live(row) for row in messages], ReplaceMode.DESTRUCTIVE)
+    else:
+        from hermes_state import SessionDB
+        database = SessionDB(db_path=tmp_path / "state.db")
+        database.create_session(agent.session_id, source="sms")
+
+        def replay():
+            return database.get_messages_as_conversation(agent.session_id)
+
+        def replace(messages):
+            database.replace_messages(agent.session_id, messages)
 
     def persist(messages, history):
-        database.replace_messages(agent.session_id, messages)
-        agent.persisted_messages = database.get_messages_as_conversation(agent.session_id)
+        replace(messages)
+        agent.persisted_messages = replay()
 
     agent._persist_session = persist
-    yield SimpleNamespace(selected=selected, agent=agent, database=database, finalizer=turn_finalizer)
-    database.close()
+    try:
+        yield SimpleNamespace(selected=selected, agent=agent, replay=replay, finalizer=turn_finalizer)
+    finally:
+        database.close()
 
 
 def _answers():
@@ -105,7 +127,7 @@ def test_transform_persistence_and_replay_selected_source(native, rig, monkeypat
     result = _finish(native, original, history=before)
     assert result["final_response"] == expected and result["response_transformed"] is True
     assert len(seen) == 1
-    replay = native.database.get_messages_as_conversation("owner-session")
+    replay = native.replay()
     durable = expected if native.selected in {"S", "S217"} else original
     assert replay[-1]["content"] == durable
     assert [message["content"] for message in replay[:2]] == [message["content"] for message in before]
@@ -116,7 +138,7 @@ def test_transform_persistence_and_replay_selected_source(native, rig, monkeypat
     owner_turn(rig, turn="turn-3", ident="owner-next")
     following = _finish(native, "Next answer.", turn="turn-3", history=replay)
     assert following["final_response"] == "Next answer."
-    replayed = native.database.get_messages_as_conversation("owner-session")
+    replayed = native.replay()
     assert [message["content"] for message in replayed[:4]] == [message["content"] for message in replay]
     assert len(replayed) == 6 and len(seen) == 2
     if kind == "invented_code":
@@ -132,7 +154,7 @@ def test_transform_hook_has_no_runtime_origin_on_s(native, rig, monkeypatch):
     receipt = "Accepted background task background-accepted."
     result = _finish(native, receipt, runtime=True)
     assert result["final_response"] == receipt
-    assert native.database.get_messages_as_conversation("owner-session")[-1]["content"] == receipt
+    assert native.replay()[-1]["content"] == receipt
     if native.selected not in {"S", "S217"}:
         assert not seen and result["response_origin"] == "runtime"
     else:
@@ -153,5 +175,5 @@ def test_unrelated_runtime_text_keeps_the_narrow_transforms(native, rig, monkeyp
     seen = _hooks(monkeypatch, [answers, rig.guard.finalize_response])
     result = _finish(native, unrelated)
     assert result["final_response"] == unrelated and result["response_transformed"] is False
-    assert native.database.get_messages_as_conversation("owner-session")[-1]["content"] == unrelated
+    assert native.replay()[-1]["content"] == unrelated
     assert len(seen) == 1 and written == []

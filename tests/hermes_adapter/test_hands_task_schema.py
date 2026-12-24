@@ -79,7 +79,7 @@ def test_fields_and_values_are_the_controllers_wire_contract():
 @pytest.mark.skipif(not os.environ.get('HERMES_SOURCE_ROOT'), reason='integrator: set HERMES_SOURCE_ROOT')
 def test_pinned_hermes_tool_definitions_show_the_fields(tmp_path):
     code = '''
-import importlib, json, sys
+import importlib, inspect, json, sys
 sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
 from hands_fake_hermes import FakeController, Parent, load_hands
 from run_agent import AIAgent
@@ -95,14 +95,17 @@ try:
     # Exercise native delegation and the model tool's independently bound handler.
     # Substitute admission only. No worker, provider or transport is needed.
     tool = registry.get_entry('delegate_task')
-    def capture(tasks, *, parent, native_options):
-        return {'tasks': tasks, 'parent': parent.session_id}
+    def capture(tasks, *, parent, native_options, tool_call_id):
+        return {'tasks': tasks, 'parent': parent.session_id, 'call': tool_call_id}
     runtime.dispatch_tasks = capture
     parent = Parent()
     tasks = [{'goal': 'inspect the fixture', 'kind': 'research'}]
-    expected = {'tasks': tasks, 'parent': parent.session_id}
+    expected = {'tasks': tasks, 'parent': parent.session_id, 'call': None}
     assert json.loads(native.delegate_module.delegate_task(tasks=tasks, parent_agent=parent)) == expected
     assert json.loads(AIAgent._dispatch_delegate_task(parent, {'tasks': tasks})) == expected
+    if 'request_id' in inspect.signature(AIAgent._dispatch_delegate_task).parameters:
+        reply = AIAgent._dispatch_delegate_task(parent, {'tasks': tasks}, request_id='second')
+        assert json.loads(reply) == {**expected, 'call': 'second'}
     assert json.loads(tool.handler({'tasks': tasks}, parent_agent=parent)) == expected
     assert json.loads(native.delegate_module.delegate_task(action='list', parent_agent=parent))['action'] == 'list'
     assert native.active_count() == 0

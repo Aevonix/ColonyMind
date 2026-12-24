@@ -282,7 +282,7 @@ def test_a_sender_bound_on_the_agent_alone_reaches_recall(home, sidecar):
         'provider.initialize("session-1", hermes_home=os.environ["HERMES_HOME"], platform="cli")', '''
 from types import SimpleNamespace
 from agent.agent_init import _GATEWAY_IDENTITY_PARAMS, _memory_provider_init_kwargs
-agent = SimpleNamespace(session_id="session-1", _session_db=None, session_cwd=None,
+agent = SimpleNamespace(session_id="session-1", _session_db=None, session_cwd=None, _emit_notice=lambda notice: None,
                         **{"_" + key: None for key in _GATEWAY_IDENTITY_PARAMS})
 agent._user_id = "2003"
 provider.initialize(**_memory_provider_init_kwargs(agent, "telegram"))

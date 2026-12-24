@@ -91,7 +91,10 @@ else
   # Hermes' installer: init discovers the environment the installer recorded; it may come without pip.
   hermes_python="$discovered"
   python_option=()
-  if "$hermes_python" -m pip --version >/dev/null 2>&1; then
+  # Keep the host's own webhook dependency when it is already installed.
+  if "$hermes_python" -c 'import aiohttp' >/dev/null 2>&1; then
+    :
+  elif "$hermes_python" -m pip --version >/dev/null 2>&1; then
     "$hermes_python" -m pip install --quiet "aiohttp==3.14.4"
   else
     uv pip install --python "$hermes_python" --quiet "aiohttp==3.14.4"

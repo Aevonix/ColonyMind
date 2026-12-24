@@ -122,12 +122,9 @@ the last successful worker poll.
 The session archive requires Hermes 0.21.7 or newer. Its complete stock install
 uses Python 3.14, with the adapter in that environment and the sidecar in a
 separate Python 3.11 to 3.13 environment. The adapter suite is qualified on
-Hermes 0.21.7 and also runs on Hermes 0.23.1 in the hosted checks; see
-[compatibility](COMPATIBILITY.md) for the hosted checks'
-dependency-marker adjustment on older interpreters and the measured installation
-results. `init`, `upgrade` and `doctor` require `>=0.21.3,<0.24` in package metadata
-or, when metadata is `0.0.0`, the owning Hermes checkout's `install-stamp.json`
-`baseVersion`. Hermes 0.24 is outside that range. Adapter qualification does not
+Hermes 0.21.7, 0.23.1 and 1.1.0 in the hosted checks. See
+[compatibility](COMPATIBILITY.md) for version identification and interpreter requirements.
+Adapter qualification does not
 establish an end-to-end installation or archive qualification for another release.
 
 Use `COLONYMIND_TEST_SIDECAR_PYTHON` to point the adapter integration test at a

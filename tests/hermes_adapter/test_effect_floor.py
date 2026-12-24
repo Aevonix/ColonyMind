@@ -362,7 +362,8 @@ class Backend:
         return nullcontext()
 vault_backends.backend_for_handle = lambda handle: Backend()
 def page(origin):
-    vault_tool._focus_bound_origin = lambda *args, **kwargs: origin
+    checked = vault_tool._CheckedPage(origin) if hasattr(vault_tool, "_CheckedPage") else origin
+    vault_tool._focus_bound_origin = lambda *args, **kwargs: checked
     vault_tool._current_page_origin = lambda *args, **kwargs: origin
 # The source says which tool carries a fill: one tool per action (``browser_vault_fill``) or ONE tool with an
 # ``action`` (``browser_vault``). The guard is asked about that call and the fill runs through that tool's handler.

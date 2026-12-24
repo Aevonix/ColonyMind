@@ -125,8 +125,8 @@ def _send_recall_notice(target: str, message: str) -> None:
         timer.daemon = True
         try:
             timer.start()
-            from tools.send_message_tool import send_message_tool
-            raw = send_message_tool({"action": "send", "target": target, "message": message})
+            from colonymind_shared.hermes_compat import send_module
+            raw = send_module().send_message_tool({"action": "send", "target": target, "message": message})
             result = json.loads(raw) if isinstance(raw, str) else raw
             if not isinstance(result, dict) or not result.get("success"):
                 _recall_warning("delivery failed")
@@ -1240,8 +1240,14 @@ class ColonyMindMemoryProvider(_MemoryProviderABC):
     def _spill_limit(self) -> float:
         if self._spill_cap is None:
             try:
-                from tools.hook_output_spill import get_spill_config
-                config = get_spill_config()
+                from colonymind_shared.hermes_compat import spill_module
+                from agent import memory_manager
+                # 1.1 raised the general hook limit. Use the memory-specific
+                # default and keep the configured limit even when the host
+                # allows extra room for providers that overrun it.
+                default = getattr(memory_manager, "_RECALL_SPILL_CHARS", None)
+                options = {"default_max_chars": default} if default is not None else {}
+                config = spill_module().get_spill_config(**options)
                 self._spill_cap = float(config.get("max_chars") or _SPILL_CAP_FALLBACK) if config.get(
                     "enabled", True) else float("inf")
             except Exception:

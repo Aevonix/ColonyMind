@@ -921,14 +921,24 @@ class FrontGuard:
         native writer's schema initialization. The 50 ms / 256 row bounds are
         assumptions; a miss keeps the turn system-attributed and never silent.
         """
-        from tools.process_registry_notifications import format_process_notification
+        from . import native_compat
+        format_process_notification = native_compat.module('notifications').format_process_notification
         module = self.runtime.native.async_module
         owned = {hand.delegation_id: hand.plan.get('controller_hand_id', hand.hand_id)
                  for hand in self.runtime.registry.all()
                  if hand.parent_session_id == state.session and hand.delegation_id}
         if not owned or not state.session_key:
             return {}
-        path = Path(module._db_path()).resolve()
+        if hasattr(module, '_db_path'):
+            path = Path(module._db_path()).resolve()
+        else:
+            # Hermes 1.1 moved the async ledger to the active profile store.
+            # Never read a stale SQLite file when another provider is active.
+            from persistence_assembly import _provider_for_home, _state_db
+            scope = module._scope()
+            if _provider_for_home(scope.profile_dir) != 'sqlite':
+                return {}
+            path = _state_db(scope).resolve()
         query = ("SELECT delegation_id,event_json FROM async_delegations "
                  "WHERE parent_session_id=? AND origin_session=? "
                  "AND state NOT IN ('running','finalizing') AND event_json IS NOT NULL "

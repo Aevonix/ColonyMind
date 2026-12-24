@@ -203,7 +203,7 @@ class FakeHermes:
 
     def delegate_task(self, goal=None, context=None, tasks=None, max_iterations=None, role=None,
                       background=None, output_schema=None, images=None, action=None,
-                      subagent_id=None, message=None, parent_agent=None, credentials_cfg=None):
+                      subagent_id=None, message=None, parent_agent=None, credentials_cfg=None, request_id=None):
         if action:
             return json.dumps({'ok':True})
         self.calls.append({'tasks':tasks,'background':background,'parent_agent':parent_agent,'credentials_cfg':credentials_cfg})

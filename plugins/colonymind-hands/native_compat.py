@@ -1,4 +1,4 @@
-"""Native delegation modules in Hermes 0.23 and 1.0.
+"""Native modules across Hermes 0.x and 1.x.
 
 Only a missing legacy module selects the newer layout. A broken dependency
 inside either implementation must remain visible to the plugin loader.
@@ -14,6 +14,12 @@ _LEGACY = {
     "registry": "tools.delegate_tool_registry",
     "results": "tools.delegate_tool_results",
     "child_run": "tools.delegate_tool_child_run",
+    "notifications": "tools.process_registry_notifications",
+    "mcp_schema": "tools.mcp_tool_schema",
+}
+_MOVED = {
+    "notifications": "agent.completion_notices.rendering",
+    "mcp_schema": "tools.mcp.schema",
 }
 
 
@@ -24,7 +30,7 @@ def module(name):
     except ModuleNotFoundError as exc:
         if exc.name != legacy:
             raise
-    return import_module(f"agent.subagents.{name}")
+    return import_module(_MOVED.get(name, f"agent.subagents.{name}"))
 
 
 def delegate_bindings(spawn):

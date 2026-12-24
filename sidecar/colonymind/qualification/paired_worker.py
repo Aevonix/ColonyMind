@@ -237,9 +237,9 @@ TARGET_FORM = 'a contact\'s target is their "address" in contacts.json, exactly 
 def outbound_send(args, **_):
     """The stock send path for one ``send_message(target, message)`` call; a failed call names the valid target
     form."""
-    from tools.send_message_tool import send_message_tool
+    from colonymind_shared.hermes_compat import send_module
     args = args if isinstance(args, dict) else {}
-    result = send_message_tool({'action': 'send', 'target': str(args.get('target') or ''),
+    result = send_module().send_message_tool({'action': 'send', 'target': str(args.get('target') or ''),
                                 'message': str(args.get('message') or '')})
     try:
         value = json.loads(result)

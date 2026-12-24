@@ -36,7 +36,8 @@ def check_source_read(reads, tool, args):
             # Use Hermes' own naming and registry identity, including server
             # underscores and clamped names. Never guess a server from a prefix.
             try:
-                from tools.mcp_tool_schema import mcp_prefixed_tool_name
+                from . import native_compat
+                mcp_prefixed_tool_name = native_compat.module('mcp_schema').mcp_prefixed_tool_name
                 if connector_name(tool) == server:
                     names.add(mcp_prefixed_tool_name(server, operation))
             except ImportError:

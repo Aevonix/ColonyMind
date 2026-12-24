@@ -31,14 +31,14 @@ def respond(request):
             sections.append({"id": "private", "title": "Owner notes", "body": CANARY, "priority": 90})
         return httpx.Response(200, json={"sections": sections})
     return httpx.Response(404, json={})
-client_type = httpx.Client
-async_client_type = httpx.AsyncClient
-def client(*args, **kwargs):
-    return client_type(*args, **{**kwargs, "transport": httpx.MockTransport(respond)})
-def async_client(*args, **kwargs):
-    return async_client_type(*args, **{**kwargs, "transport": httpx.MockTransport(respond)})
-patch("httpx.Client", client).start()
-patch("httpx.AsyncClient", async_client).start()
+# Hermes inspects the HTTP client type when attaching its response hook.
+def offline_init(original):
+    def init(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(respond)
+        original(self, *args, **kwargs)
+    return init
+for client_type in (httpx.Client, httpx.AsyncClient):
+    patch.object(client_type, "__init__", offline_init(client_type.__init__)).start()
 '''
 
 # Real Hermes construction and turns, stopped before the first model request.

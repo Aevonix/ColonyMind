@@ -41,8 +41,13 @@ def test_native_signature_anchor_and_fallbacks(source):
     assert progress.count('You are a focused subagent working on a specific delegated task.') == 1
     dispatch = native_file(source, 'batch').read_text()
     assert '_run_sync_with_note(batch, "no_async")' in dispatch
-    assert '_run_sync_with_note(batch, "at_capacity")' in dispatch
-    assert 'slot_key=slot_key' in dispatch
+    if 'with registered_batch(' in dispatch:
+        assert 'note = REPORTS_FULL if reason == REPORTS_FULL else "at_capacity"' in dispatch
+        assert '_run_sync_with_note(batch, note)' in dispatch
+        assert 'slot_key=units[0].unit_id' in dispatch
+    else:
+        assert '_run_sync_with_note(batch, "at_capacity")' in dispatch
+        assert 'slot_key=slot_key' in dispatch
     handler = source / 'tools/delegate_task_tool.py'
     model_tool = handler.read_text() if handler.exists() else delegate
     assert '_MODEL_HIDDEN_TASK_FIELDS = {"acp_command", "acp_args"}' in model_tool

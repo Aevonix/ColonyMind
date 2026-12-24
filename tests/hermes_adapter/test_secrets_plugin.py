@@ -521,7 +521,8 @@ emit(released=dispatch("the build id is {KEY}", "1001"), other=dispatch("the wif
 def test_a_reveal_goes_to_the_owners_chat_and_never_to_the_model(home, sidecar, vault):
     vault.values["S-AAAAAAAA"], vault.scopes["S-AAAAAAAA"], vault.labels["S-AAAAAAAA"] = KEY, OWNER, "API key"
     result = probe(CODE + '''
-import tools.send_message_tool as _smt
+from colonymind_shared.hermes_compat import send_module
+_smt = send_module()
 SENT = []
 _smt.send_message_tool = lambda args, **kw: SENT.append(dict(args)) or json.dumps({"success": True})
 from gateway.session_context import set_session_vars, clear_session_vars

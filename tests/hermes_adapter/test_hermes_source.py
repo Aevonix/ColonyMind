@@ -99,7 +99,7 @@ def test_record_checker_still_checks_metadata_and_scripts_for_installed_integrit
     assert changed == ["missing: hermes_agent.dist-info/METADATA", "missing: ../bin/hermes"]
 
 
-@pytest.mark.parametrize("pin,family", [("S", "S"), ("S217", "S217"), ("S22", "S")])
+@pytest.mark.parametrize("pin,family", [("S", "S"), ("S217", "S217"), ("S22", "S"), ("S23", "S"), ("S110", "S")])
 def test_reviewed_source_keeps_its_native_contract_family(monkeypatch, pin, family):
     monkeypatch.setattr(hermes_source, "source_identity", lambda _: hermes_source.PINS[pin])
     assert hermes_source.assert_supported_source() == family

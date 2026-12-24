@@ -140,7 +140,7 @@ def dm_chat_id(platform: str, user_id: str) -> str | None:
 
 
 def send_message(target: str, text: str) -> dict[str, Any]:
-    """Send ``text`` verbatim through stock ``send_message_tool`` (``tools/send_message_tool.py``).
+    """Send ``text`` verbatim through stock ``send_message_tool``.
 
     Returns ``{"result": "sent" | "failed" | "uncertain", "error": str, "detail": dict}``.
     The tool answers a JSON string: ``success`` means delivered; an error raised
@@ -149,8 +149,8 @@ def send_message(target: str, text: str) -> dict[str, Any]:
     platform may or may not have delivered, which is ``uncertain``.
     """
     try:
-        from tools.send_message_tool import send_message_tool
-        raw = send_message_tool({"action": "send", "target": target, "message": text})
+        from colonymind_shared.hermes_compat import send_module
+        raw = send_module().send_message_tool({"action": "send", "target": target, "message": text})
     except Exception as error:
         return {"result": "uncertain", "error": f"{type(error).__name__}: {error}"[:500], "detail": {}}
     return _send_result(raw)
@@ -183,12 +183,13 @@ def send_owner_notice(message: Mapping[str, Any], target: str, text: str) -> dic
     try:
         from gateway.config import Platform
         from model_tools import _run_async
-        from tools.send_message_tool import _dispatch_on_gateway_loop, _live_adapter
-        runner, adapter = _live_adapter(Platform("rcs"))
+        from colonymind_shared.hermes_compat import send_module
+        native = send_module()
+        runner, adapter = native._live_adapter(Platform("rcs"))
         sender = getattr(adapter, "send_owner_notice", None)
         if not callable(sender):
             return _send_result({"error": "owner notice adapter unavailable"})
-        result = _run_async(_dispatch_on_gateway_loop(runner, lambda: sender(
+        result = _run_async(native._dispatch_on_gateway_loop(runner, lambda: sender(
             chat_id=reference["chat"], content=text, delivery_id=str(message["id"]),
             reply_to=reference["message_id"]), "owner notice dispatch unavailable"))
         detail = result if isinstance(result, dict) else {

@@ -14,7 +14,7 @@ environment of its own. No fork, no patches, no graph database, no extra key.
 
 ## Install
 
-You need Python 3.11 to 3.13 (3.12 recommended), a stock Hermes install (`hermes-agent >=0.21.3,<0.24`) whose
+You need Python 3.11 to 3.13 (3.12 recommended), a stock Hermes install (1.1.0 or 0.21.3 through 0.23.x) whose
 `hermes` executable is on `PATH`, and one OpenAI-compatible chat endpoint, which Hermes already has.
 
 ```bash

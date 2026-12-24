@@ -13,7 +13,12 @@ from test_write_origin import lane, start, result  # noqa: F401
 @pytest.fixture
 def mcp(monkeypatch):
     from tools.registry import registry
-    from tools.mcp_tool_registration import _tool_candidates
+    try:
+        from tools.mcp_tool_registration import _tool_candidates
+    except ModuleNotFoundError as error:
+        if error.name != "tools.mcp_tool_registration":
+            raise
+        from tools.mcp.handlers import _tool_candidates
     entries = {}
     def register(server, bare):
         tool = SimpleNamespace(name=bare, description="synthetic test", inputSchema={"type": "object"})
