@@ -12,7 +12,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/colonymind?label=pypi)](https://pypi.org/project/colonymind/)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](docs/COMPATIBILITY.md)
-[![Hermes](https://img.shields.io/badge/hermes--agent-0.21.3%20to%200.23.x%20or%201.1.0-blue)](docs/HERMES-ADAPTER.md)
+[![Hermes](https://img.shields.io/badge/hermes--agent-0.21.3%20to%200.23.x%20or%201.1.0%20to%201.1.1-blue)](docs/HERMES-ADAPTER.md)
 [![CI](https://github.com/Aevonix/ColonyMind/actions/workflows/ci.yml/badge.svg)](https://github.com/Aevonix/ColonyMind/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -87,11 +87,11 @@ separately from whether the answer was right.
 You need Python 3.11 to 3.13 for the sidecar (3.12 recommended), stock Hermes with `hermes` on `PATH`, and one
 OpenAI-compatible chat endpoint, which Hermes already has. From Hermes 0.21.7 on, install Hermes and the adapter
 on Python 3.14, in a separate environment from the sidecar.
-ColonyMind 1.2 supports **Hermes 1.1.0** and Hermes 0.21.3 through 0.23.x.
+ColonyMind 1.2 supports **Hermes 1.1.0 and 1.1.1** and Hermes 0.21.3 through 0.23.x.
 See [compatibility](docs/COMPATIBILITY.md) for the version check.
 
 > [!IMPORTANT]
-> **Using Hermes 1.1.0?** You need ColonyMind 1.2.0 or later. If PyPI still lists ColonyMind 1.1.x,
+> **Using Hermes 1.1.0 or 1.1.1?** You need ColonyMind 1.2.0 or later. If PyPI still lists ColonyMind 1.1.x,
 > [build and install both wheels from GitHub](docs/INSTALL.md#install-from-source).
 > Follow those steps for updates and local embeddings too.
 

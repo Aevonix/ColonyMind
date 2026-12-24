@@ -23,6 +23,7 @@ env:
   # Reviewed stock releases for the Python 3.14 adapter matrix.
   HERMES_REF_ADAPTER_SUITE_023: 3b421578588243f920886e6fe79a6faa87ea026e
   HERMES_REF_ADAPTER_SUITE_110: 064c0c9df2d1df27a813b5978bcd11fd757dcb2d
+  HERMES_REF_ADAPTER_SUITE_111: 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec
 
 jobs:
   # Every workflow file: expressions, contexts and action inputs, and the shell of each run step through the
@@ -165,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hermes: [v0.23.1, v1.1.0]
+        hermes: [v0.23.1, v1.1.0, v1.1.1]
     runs-on: ubuntu-latest
     needs: artifacts
     env:
@@ -362,7 +363,7 @@ jobs:
           name: hermes-adapter-results-py3.14
           path: '*-results*.xml'
 
-  # Test the two newer hosts on their native interpreter without installing a sidecar.
+  # Test the newer hosts on their native interpreter without installing a sidecar.
   hermes-adapter-release:
     strategy:
       fail-fast: false
@@ -372,6 +373,8 @@ jobs:
             pin: HERMES_REF_ADAPTER_SUITE_023
           - hermes: v1.1.0
             pin: HERMES_REF_ADAPTER_SUITE_110
+          - hermes: v1.1.1
+            pin: HERMES_REF_ADAPTER_SUITE_111
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: artifacts

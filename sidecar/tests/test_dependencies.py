@@ -6,12 +6,12 @@ SIDECAR = Path(__file__).resolve().parents[1] / "pyproject.toml"
 ADAPTER = Path(__file__).resolve().parents[2] / "pyproject.toml"
 
 
-def test_adapter_covers_both_supported_hermes_releases_and_bounds_them():
+def test_adapter_covers_supported_hermes_releases_and_bounds_them():
     from packaging.specifiers import SpecifierSet
     from colonymind.init import hermes_version_supported
 
     declared = SpecifierSet(tomllib.loads(ADAPTER.read_text())["tool"]["colonymind"]["requires-hermes"])
-    for release in ("0.21.2", "0.21.3", "0.23.1", "1.1.0", "1.1.1"):
+    for release in ("0.21.2", "0.21.3", "0.23.1", "1.1.0", "1.1.1", "1.1.2"):
         assert (release in declared) == hermes_version_supported(release)
     # Hermes' plugin loader accepts a single interval. Attachment rejects
     # the intervening releases even though they are inside that interval.

@@ -9,6 +9,11 @@ import pytest
 
 from colonymind import doctor, init
 
+REVISIONS = {
+    "1.1.0": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
+    "1.1.1": "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec",
+}
+
 
 @pytest.mark.parametrize("version,release,supported", [
     ("0.21.2", (0, 21, 2), False),
@@ -32,7 +37,11 @@ from colonymind import doctor, init
     ("1.1.0rc1", (0, 0, 0), False),
     ("1.1.0", (1, 1, 0), True),
     ("1.1.0+local.example", (1, 1, 0), True),
-    ("1.1.1", (1, 1, 1), False),
+    ("1.1.1rc1", (0, 0, 0), False),
+    ("1.1.1", (1, 1, 1), True),
+    ("1.1.1+local.example", (1, 1, 1), True),
+    ("1.1.2", (1, 1, 2), False),
+    ("1.1.2+local.example", (1, 1, 2), False),
     ("1.2.0", (1, 2, 0), False),
     ("0.0.0", (0, 0, 0), False),
     ("0.0.0+local.example", (0, 0, 0), False),
@@ -66,13 +75,17 @@ def test_attachment_and_doctor_agree_on_hermes_release(monkeypatch, version, rel
     ("0.0.0", "0.24.1", None),
     ("0.0.0", "1.1.0", "1.1.0"),
     ("1.0.6", "1.1.0", "1.1.0"),
-    ("1.0.6", "1.1.1", None),
+    ("0.0.0", "1.1.1", "1.1.1"),
+    ("1.0.6", "1.1.1", "1.1.1"),
+    ("1.0.6", "1.1.2", None),
+    ("1.0.6", "0.23.1", None),
     ("1.0.6", "1.0.6", None),
     ("1.0.6", "1.0.8", None),
     ("1.0.6", "1.0.0", None),
     ("1.0.6", "unreadable", None),
     ("1.0.6", None, None),
     ("1.1.0", None, "1.1.0"),
+    ("1.1.1", None, "1.1.1"),
     ("0.0.0", None, None),
     ("0.0.0", "unreadable", None),
     ("0.0.0", "0.0.0", None),
@@ -131,7 +144,7 @@ def __getattr__(name):
         if stamp == "unreadable":
             path.mkdir()  # read_text raises OSError regardless of the test user's permissions.
         else:
-            path.write_text(json.dumps({"baseVersion": stamp, "commit": "a" * 40,
+            path.write_text(json.dumps({"baseVersion": stamp, "commit": REVISIONS.get(stamp, "a" * 40),
                                         "updateMechanism": "self"}), encoding="utf-8-sig")
     commands = []
 
@@ -154,7 +167,7 @@ def __getattr__(name):
         assert init.SUPPORTED_HERMES_RANGE in str(failure.value)
         result = doctor.check_hermes_version()
         assert result.status == doctor.FAIL and result.detail == str(failure.value)
-        if (stamp in {"0.21.2", "0.24.0", "0.24.1", "1.0.0", "1.1.1"}
+        if (stamp in {"0.21.2", "0.24.0", "0.24.1", "1.0.0", "1.1.2"}
                 and layout in {"checkout", "installer", "borrowed-root"}):
             assert stamp in result.detail and init.SUPPORTED_HERMES_RANGE in result.detail
             assert f"Hermes {stamp} from Hermes install-stamp.json baseVersion" in result.detail
@@ -164,44 +177,73 @@ def __getattr__(name):
         assert all("hermes_cli" not in command[-1] for command in commands)
 
 
-@pytest.mark.parametrize("revision,project,accepted", [
-    ("064c0c9df2d1df27a813b5978bcd11fd757dcb2d", b"v1.1.0", True),
-    ("b" * 40, b"v1.1.0", False),
-    (None, b"v1.1.0", True),
-    (None, b"v1.0.8", False),
-])
-def test_unstamped_source_with_ambiguous_metadata(tmp_path, monkeypatch, revision, project, accepted):
+def _source_checkout(tmp_path, monkeypatch, metadata):
     root = tmp_path / "hermes"
     (root / "hermes_cli").mkdir(parents=True)
     (root / "hermes_cli/__init__.py").touch()
-    if revision:
-        subprocess.run(["git", "init", "-q", str(root)], check=True)
-        (root / ".git/HEAD").write_text(revision + "\n")
-    (root / "pyproject.toml").write_bytes(project)
-    monkeypatch.setattr(init, "HERMES_110_PROJECT_SHA256", hashlib.sha256(b"v1.1.0").hexdigest())
 
     def run(command, **kwargs):
         if "m.version(" in command[-1]:
-            return subprocess.CompletedProcess(command, 0, "1.0.6\n", "")
+            return subprocess.CompletedProcess(command, 0, metadata + "\n", "")
         code = f"import sys; sys.path.insert(0, {str(root)!r}); " + command[-1]
         return subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, **kwargs)
 
     monkeypatch.setattr(init, "_run", run)
     monkeypatch.setattr(doctor, "_hermes_python", lambda: Path(sys.executable))
-    if accepted:
-        assert init.resolve_hermes_python(sys.executable, None)[1] == "1.1.0"
-        assert doctor.check_hermes_version().status == doctor.PASS
+    return root
+
+
+@pytest.mark.parametrize("revision,project,defaults,expected", [
+    (REVISIONS["1.1.0"], b"shared", None, "1.1.0"),
+    (REVISIONS["1.1.1"], b"shared", None, "1.1.1"),
+    ("b" * 40, b"shared", b"1.1.1", None),  # Unknown HEAD must not fall back to export files.
+    (None, b"shared", b"1.1.0", "1.1.0"),
+    (None, b"shared", b"1.1.1", "1.1.1"),
+    (None, b"shared", b"other", None),
+    (None, b"shared", None, None),
+    (None, b"other", b"1.1.1", None),
+])
+def test_unstamped_source_with_ambiguous_metadata(tmp_path, monkeypatch, revision, project, defaults, expected):
+    root = _source_checkout(tmp_path, monkeypatch, "1.0.6")
+    if revision:
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".git/HEAD").write_text(revision + "\n")
+    (root / "pyproject.toml").write_bytes(project)
+    if defaults is not None:
+        (root / "hermes_cli/config_defaults.py").write_bytes(defaults)
+    monkeypatch.setattr(init, "HERMES_PROJECT_SHA256", hashlib.sha256(b"shared").hexdigest())
+    monkeypatch.setattr(init, "HERMES_RELEASE_BY_DEFAULTS_SHA256", {
+        hashlib.sha256(version.encode()).hexdigest(): version for version in REVISIONS
+    })
+
+    if expected:
+        assert init.resolve_hermes_python(sys.executable, None)[1] == expected
+        result = doctor.check_hermes_version()
+        assert result.status == doctor.PASS and expected in result.detail
     else:
         with pytest.raises(init.InitError, match="cannot verify Hermes release"):
             init.resolve_hermes_python(sys.executable, None)
         assert doctor.check_hermes_version().status == doctor.FAIL
 
 
+@pytest.mark.parametrize("metadata", ["0.0.0", "1.0.6"])
+@pytest.mark.parametrize("version,commit", [
+    ("1.1.0", REVISIONS["1.1.1"]),
+    ("1.1.1", REVISIONS["1.1.0"]),
+    ("1.1.1", "a" * 40),
+])
+def test_stamp_must_match_release_commit(tmp_path, monkeypatch, metadata, version, commit):
+    root = _source_checkout(tmp_path, monkeypatch, metadata)
+    stamp = {"baseVersion": version, "commit": commit, "updateMechanism": "self"}
+    (root / "install-stamp.json").write_text(json.dumps(stamp))
+    with pytest.raises(init.InitError, match="commit does not match the release"):
+        init.resolve_hermes_python(sys.executable, None)
+    assert doctor.check_hermes_version().status == doctor.FAIL
+
+
 @pytest.mark.parametrize("defect", ["commit", "updateMechanism", "zero", "mechanism", "light", "stale-git"])
 def test_stamp_provenance_required(tmp_path, monkeypatch, defect):
-    root = tmp_path / "hermes"
-    (root / "hermes_cli").mkdir(parents=True)
-    (root / "hermes_cli/__init__.py").touch()
+    root = _source_checkout(tmp_path, monkeypatch, "0.0.0")
     stamp = {"baseVersion": "0.22.7", "commit": "a" * 40, "updateMechanism": "self"}
     if defect in {"commit", "updateMechanism"}:
         stamp.pop(defect)
@@ -223,13 +265,6 @@ def test_stamp_provenance_required(tmp_path, monkeypatch, defect):
                                                             "updateMechanism": "self"}))
     monkeypatch.setenv("HERMES_INSTALL_ROOT", str(foreign))
 
-    def run(command, **kwargs):
-        if "m.version(" in command[-1]:
-            return subprocess.CompletedProcess(command, 0, "0.0.0\n", "")
-        code = f"import sys; sys.path.insert(0, {str(root)!r}); " + command[-1]
-        return subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, **kwargs)
-
-    monkeypatch.setattr(init, "_run", run)
     with pytest.raises(init.InitError, match="no version could be read from Hermes' install stamp through") as exc:
         init.hermes_python_version(Path(sys.executable))
     assert init.SUPPORTED_HERMES_RANGE in str(exc.value)

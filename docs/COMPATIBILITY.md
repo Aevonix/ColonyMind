@@ -6,7 +6,7 @@ are released together with the same version.
 
 | ColonyMind | Installer's Hermes range (`hermes-agent`) | Python environments | Qualification |
 |---|---|---|---|
-| 1.2.x | `>=0.21.3,<0.24` or `==1.1.0` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop on 0.21.3, 0.23.1 and 1.1.0. Container on 0.21.3. Adapter suite on 0.21.7, 0.23.1 and 1.1.0. |
+| 1.2.x | `>=0.21.3,<0.24` or `==1.1.0` or `==1.1.1` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop on 0.21.3, 0.23.1, 1.1.0 and 1.1.1. Container on 0.21.3. Adapter suite on 0.21.7, 0.23.1, 1.1.0 and 1.1.1. |
 | 1.1.x | `>=0.21.3, <0.24` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop: Hermes 0.21.3 from source, Hermes 0.23.1 from Hermes' installer. Container: Hermes 0.21.3. Adapter suite: Hermes 0.21.7 and Hermes 0.23.1. |
 | 1.0.x | `>=0.21.3, <0.24` | Sidecar: 3.11, 3.12, 3.13; Hermes: 3.14 from 0.21.7 | Install and first loop: Hermes 0.21.3 from source, Hermes 0.23.1 from Hermes' installer. Container: Hermes 0.21.3. Adapter suite: Hermes 0.21.7 and Hermes 0.23.1. |
 
@@ -14,7 +14,7 @@ are released together with the same version.
 
 Hermes 0.21.3 is the oldest supported host for installation, the first loop and the container, qualified on
 Python 3.11 to 3.13. The session archive requires Hermes 0.21.7 or newer; its second-interpreter tests use Python
-3.14. The installer and standalone adapter jobs cover Hermes 0.23.1 and 1.1.0.
+3.14. The installer and standalone adapter jobs cover Hermes 0.23.1, 1.1.0 and 1.1.1.
 
 The [official installer matrix](https://github.com/Aevonix/ColonyMind/actions/runs/51647146285)
 passed on both 1.1.0 and 0.23.1 with the 1.2.0 wheels. It uses a scripted local model for recall and
@@ -37,7 +37,7 @@ those dependency markers lifted. That is a test setup, not the way a user instal
 
 Three ways are checked; the [install guide](INSTALL.md#install) has the commands.
 
-- **Hermes' installer** pinned with `--branch v1.1.0` or `--branch v0.23.1`. Keep `uv` on `PATH` to install
+- **Hermes' installer** pinned with `--branch v1.1.1`, `--branch v1.1.0` or `--branch v0.23.1`. Keep `uv` on `PATH` to install
   the adapter in the managed environment. The CI matrix checks install, two upgrades, doctor, uninstall,
   recall across two sessions, the first closed loop and the demo against one Hermes home per release.
 - **Hermes 0.22.7 with Hermes' installer** (`--branch v0.22.7`) and `uv` on `PATH`. This way is not part of the
@@ -58,15 +58,14 @@ Hermes' installer gives every Hermes home its own environment. The adapter is in
   the qualifications and the session archive's higher floor are stated above.
   The plugin manifest can express only one interval. Its bounds include both supported lines.
   The installer and doctor enforce the narrower selection in the table.
-- **Version identification.** The [Hermes 1.1.0 tag](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0)
-  reports `1.0.6` in its Python metadata, as do some older releases. For ambiguous metadata the installer
-  checks the owning checkout's `install-stamp.json` and reads its `baseVersion`. For a managed installation,
-  `installs/<id>/inputs/.project-root` identifies the checkout. With no stamp, a source install reporting
-  `1.0.6` needs the exact release revision `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, or the matching
-  project file fingerprint for an export without Git. Bare `1.0.6` is insufficient. Metadata `0.0.0`
-  requires a valid stamp. The same check runs for `init`, `upgrade` and `doctor`.
-  Local versions such as `0.22.2+local.example` use the base release for this check;
-  unversioned builds (`0.0.0`, including local versions) are refused.
+- **Version identification.** [Hermes 1.1.0](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0)
+  and [Hermes 1.1.1](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.1) both report
+  `1.0.6` in their Python metadata and have identical `pyproject.toml` files. Keep the install stamp
+  and the original checkout intact. For a managed installation, `installs/<id>/inputs/.project-root`
+  identifies that checkout. The source check recognizes the release commits `064c0c9d` and `4f198968`.
+  An export without Git must retain the matching `pyproject.toml` and `hermes_cli/config_defaults.py`.
+  Bare `1.0.6` is insufficient. Metadata `0.0.0` requires a valid stamp. The same check runs for
+  `init`, `upgrade` and `doctor`. Local versions such as `0.22.2+local.example` use the base release.
 - **Python.** The sidecar accepts Python 3.11 to 3.13 and the adapter accepts Python 3.11 to 3.14
   (`requires-python`). Install the adapter into Hermes' own environment.
 
@@ -84,9 +83,9 @@ or a failure for one that involves the adapter.
 
 - Every change runs the sidecar suite and a fresh install of Hermes 0.21.3 (install, upgrade twice, uninstall) on Python 3.11 to
   3.13. Adapter tests use Hermes 0.21.7, including the marker adjustment described above on those interpreters.
-- CI sets up Hermes 0.23.1 and 1.1.0 with Hermes' own installer and runs the install checks, recall across
+- CI sets up Hermes 0.23.1, 1.1.0 and 1.1.1 with Hermes' own installer and runs the install checks, recall across
   two sessions, the first closed loop and the demo against it, with the sidecar on Python 3.12.
-- CI also runs the adapter tests against Hermes 0.23.1 and 1.1.0 on Python 3.14, without the sidecar, and
+- CI also runs the adapter tests against Hermes 0.23.1, 1.1.0 and 1.1.1 on Python 3.14, without the sidecar, and
   accounts for every skip.
 - A daily job runs the adapter tests against the latest published Hermes release.
 - A second daily job runs the adapter tests against Hermes' development branch. It only warns: it shows a change

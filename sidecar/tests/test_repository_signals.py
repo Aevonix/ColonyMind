@@ -105,7 +105,7 @@ def test_ci_proves_a_hermes_that_its_own_installer_set_up():
     assert job["env"] == {"DIST_DIR": "${{ github.workspace }}/dist"}
     runs = [step.get("run", "") for step in job["steps"]]
     [installer] = [run for run in runs if "hermes-agent.nousresearch.com/install.sh" in run]
-    assert job["strategy"]["matrix"]["hermes"] == ["v0.23.1", "v1.1.0"]
+    assert job["strategy"]["matrix"]["hermes"] == ["v0.23.1", "v1.1.0", "v1.1.1"]
     assert job["strategy"]["fail-fast"] is False
     assert '--branch "$HERMES_TAG"' in installer
     assert any(step.get("env", {}).get("HERMES_TAG") == "${{ matrix.hermes }}" for step in job["steps"])
@@ -154,8 +154,10 @@ def test_ci_uses_reviewed_stock_s_for_imports_and_source_checks():
     assert releases["matrix"]["include"] == [
         {"hermes": "v0.23.1", "pin": "HERMES_REF_ADAPTER_SUITE_023"},
         {"hermes": "v1.1.0", "pin": "HERMES_REF_ADAPTER_SUITE_110"},
+        {"hermes": "v1.1.1", "pin": "HERMES_REF_ADAPTER_SUITE_111"},
     ]
-    for name in ("HERMES_REF_ADAPTER_SUITE", "HERMES_REF_ADAPTER_SUITE_023", "HERMES_REF_ADAPTER_SUITE_110"):
+    for name in ("HERMES_REF_ADAPTER_SUITE", "HERMES_REF_ADAPTER_SUITE_023", "HERMES_REF_ADAPTER_SUITE_110",
+                 "HERMES_REF_ADAPTER_SUITE_111"):
         assert workflow["env"][name] in {revision for revision, tree in pins.values()}, name
     assert "HERMES_SOURCE_ROOT" not in workflow["env"]
     assert workflow["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
@@ -426,7 +428,7 @@ def test_the_compatibility_table_matches_what_this_tree_enforces():
     # Hermes accepts only a conjunction of comparators. Its manifest covers the
     # bounds of both installer ranges, while init and doctor enforce the gap.
     assert adapter["tool"]["colonymind"]["requires-hermes"] == manifest["requires_hermes"]
-    assert manifest["requires_hermes"] == ">=0.21.3,<1.1.1"
+    assert manifest["requires_hermes"] == ">=0.21.3,<1.1.2"
     sidecar_python, hermes_python = python.split("; ")
     assert re.findall(r"3\.\d+", sidecar_python) == _supported_pythons()
     assert hermes_python == "Hermes: 3.14 from 0.21.7"

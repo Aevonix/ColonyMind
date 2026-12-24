@@ -11,7 +11,7 @@ or newer. From 0.21.7 on, a complete stock Hermes install needs Python 3.14:
 Hermes and its adapter live in that environment, while the sidecar lives in its
 own Python 3.11 to 3.13 environment (3.12 recommended). See
 [compatibility](COMPATIBILITY.md) for the installer range and test qualifications.
-ColonyMind 1.2 accepts Hermes 1.1.0 and 0.21.3 through 0.23.x. Use the official installer
+ColonyMind 1.2 accepts Hermes 1.1.1, 1.1.0 and 0.21.3 through 0.23.x. Use the official installer
 or the tagged source tree. Several releases report Python package version `1.0.6`, so keep the
 [release identification files](COMPATIBILITY.md#what-the-ranges-mean) intact.
 You also need `hermes` on `PATH` (pipx, uv or a venv all work) and one
@@ -21,13 +21,13 @@ OpenAI-compatible chat endpoint, which Hermes already has.
 
 ColonyMind needs a supported Hermes first. Three ways to one are checked.
 
-**Hermes 1.1.0 with the official installer.** Keep `uv` on `PATH` for adapter installation.
+**Hermes 1.1.1 with the official installer.** Keep `uv` on `PATH` for adapter installation.
 
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --branch v1.1.0
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --branch v1.1.1
 ```
 
-The CI installer matrix covers `--branch v1.1.0` and `--branch v0.23.1`. Both run install,
+The CI installer matrix covers v1.1.1, v1.1.0 and v0.23.1. Each runs install,
 two upgrades, doctor, uninstall, recall across sessions, the first closed loop and the demo.
 
 **Hermes 0.22.7 with Hermes' installer**, pinned with `--branch v0.22.7`, and
@@ -60,7 +60,7 @@ configured without it. A dependency conflict among Hermes' own packages is a
 warning in `colonymind doctor`; one that involves the adapter fails the check.
 See [compatibility](COMPATIBILITY.md).
 
-**For Hermes 1.1.0, check the ColonyMind version first.** If your index only has ColonyMind 1.1.x,
+**For Hermes 1.1.0 or 1.1.1, check the ColonyMind version first.** If your index only has ColonyMind 1.1.x,
 [install the 1.2.0 wheels from source](#install-from-source). The index commands below would
 install an older adapter. For a compatible release on your package index, run
 

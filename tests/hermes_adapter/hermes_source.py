@@ -23,6 +23,7 @@ PINS = {
     "S22": ("d923a5eb487a17c0a68801bba9ef0f56c81040a8", "5a064077e8d1de9fc7a4b27efc04f0caa2cb06c0"),
     "S23": ("3b421578588243f920886e6fe79a6faa87ea026e", "c69ce0f0fb52a2650efcbb79cc97d35474a9be9a"),
     "S110": ("064c0c9df2d1df27a813b5978bcd11fd757dcb2d", "cafe8345752c572fa74e948fd2df5e61d61eed22"),
+    "S111": ("4f19896848cf7d09d934ec99c12f1c2e6c7de6ec", "7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3"),
 }
 
 
@@ -43,13 +44,13 @@ def selected_revision(root=None):
 def assert_supported_source(root=None):
     """Require a reviewed identity and return its native contract family.
 
-    S22, S23 and S110 exercise the same native contracts as S.
+    S22, S23, S110 and S111 exercise the same native contracts as S.
     The exact release remains recorded in PINS and the suite's run receipts.
     """
     identity = source_identity(root)
     assert identity in PINS.values(), f"Hermes revision and tree require a compatibility review: {identity}"
     label = next(label for label, pin in PINS.items() if identity == pin)
-    return {"S22": "S", "S23": "S", "S110": "S"}.get(label, label)
+    return {"S22": "S", "S23": "S", "S110": "S", "S111": "S"}.get(label, label)
 
 
 def assert_hands_source(root=None):

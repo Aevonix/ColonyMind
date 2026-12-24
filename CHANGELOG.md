@@ -1,13 +1,13 @@
 # Changelog
 
-## v1.2.0 - support for Hermes 1.1.0
+## v1.2.0 - support for Hermes 1.1.0 and 1.1.1
 
-You can install ColonyMind on stock Hermes 1.1.0. Existing installs on Hermes 0.21.3 through 0.23.x
+You can install ColonyMind on stock Hermes 1.1.0 and 1.1.1. Existing installs on Hermes 0.21.3 through 0.23.x
 can stay on their current host.
 
 ### What changes
 
-- The installer and doctor identify the Hermes 1.1.0 release even when its Python package reports
+- The installer and doctor identify both Hermes releases even when the Python package reports
   `1.0.6`. Use the official installation or the exact tagged source so the release can be verified.
 - Scheduling, delegation, message delivery and memory recall follow the new Hermes module locations.
   The adapter continues to use the older interfaces where present.
@@ -22,7 +22,7 @@ Once both 1.2.0 packages are available, use the normal update commands.
     hermes gateway restart
     colonymind doctor
 
-Use Python 3.14 for Hermes 1.1.0 and Python 3.11 through 3.13 for the sidecar.
+Use Python 3.14 for Hermes 1.1.0 and 1.1.1 and Python 3.11 through 3.13 for the sidecar.
 Keep the adapter and sidecar on the same ColonyMind version.
 
 ## v1.1.0 - pages, checks, the recorder and a wider recall

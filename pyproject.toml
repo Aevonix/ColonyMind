@@ -65,7 +65,7 @@ markers = [
 ]
 
 [tool.colonymind]
-requires-hermes = ">=0.21.3,<1.1.1"
+requires-hermes = ">=0.21.3,<1.1.2"
 
 # Start with runtime errors, not a repository-wide formatting/style migration.
 [tool.ruff]

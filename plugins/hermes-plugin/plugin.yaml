@@ -7,7 +7,7 @@ description: |
   from the colonymind-memory provider.
 author: Aevonix
 entry_point: __init__.py
-requires_hermes: ">=0.21.3,<1.1.1"
+requires_hermes: ">=0.21.3,<1.1.2"
 category: general
 requires:
   - httpx

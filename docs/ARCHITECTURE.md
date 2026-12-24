@@ -7,7 +7,7 @@ defaults and remaining limitations are documented in the README and the linked
 capability guides.
 
 Phase 1 establishes the first supported ColonyMind baseline. Support targets the
-current installation on stock Hermes (1.1.0 or 0.21.3 through 0.23.x). Older
+current installation on stock Hermes (1.1.1, 1.1.0 or 0.21.3 through 0.23.x). Older
 ColonyMind releases, aliases and database layouts carry no public compatibility
 promise. Retained implementation paths still need their current consumers and
 data accounted for before removal; this document does not claim they are gone.

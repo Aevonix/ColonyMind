@@ -2,7 +2,7 @@
 
 **A mind for Hermes agents: persistent memory, commitments, initiative and measured autonomy.**
 
-`colonymind-hermes` connects stock Hermes (1.1.0 or 0.21.3 through 0.23.x) to the ColonyMind sidecar,
+`colonymind-hermes` connects stock Hermes (1.1.1, 1.1.0 or 0.21.3 through 0.23.x) to the ColonyMind sidecar,
 which runs as a tool of its own. `colonymind init` installs the matching version of this package into the Python of
 the `hermes` executable; installed there first, it also lets `hermes memory setup` run init. It is one wheel with
 three Hermes plugins:
@@ -22,7 +22,7 @@ What ColonyMind does, the evidence against stock Hermes and what is not yet demo
 
 ## Install
 
-**Hermes 1.1.0 requires ColonyMind 1.2.0 or later.** If the index only has ColonyMind 1.1.x,
+**Hermes 1.1.0 and 1.1.1 require ColonyMind 1.2.0 or later.** If the index only has ColonyMind 1.1.x,
 [install both packages from source](https://github.com/Aevonix/ColonyMind/blob/main/docs/INSTALL.md#install-from-source).
 Once a compatible release is on your index, run
 
