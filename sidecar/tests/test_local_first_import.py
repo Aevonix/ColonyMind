@@ -18,7 +18,7 @@ import pytest
 # request: the library's own account of where its price list came from is the proof that holds for either transport,
 # and the price list address points at a closed local port, so a fetch that does happen never leaves the machine.
 PROBE = r'''
-import json, socket, sys
+import json, socket, sys, time
 attempts = []
 
 def refuse(name):
@@ -34,7 +34,13 @@ socket.socket.connect_ex = refuse("connect_ex")
 import colonymind.server  # noqa: F401
 import colonymind.router.router  # noqa: F401  (the model router the sidecar starts, which imports the library)
 from litellm.litellm_core_utils.get_model_cost_map import get_model_cost_map_source_info
+# LiteLLM can serve the bundled map while the requested download retries in the background.
+# Wait for its outcome before checking the fallback. A forced local import has no URL.
+deadline = time.monotonic() + 30
 source = get_model_cost_map_source_info()
+while source["url"] and source["source"] == "local" and not source["fallback_reason"] and time.monotonic() < deadline:
+    time.sleep(0.05)
+    source = get_model_cost_map_source_info()
 print(json.dumps({"attempts": attempts, "source": source["source"], "forced": source["is_env_forced"],
                   "url": source["url"], "fallback": source["fallback_reason"],
                   "flag": __import__("os").environ.get("LITELLM_LOCAL_MODEL_COST_MAP")}))

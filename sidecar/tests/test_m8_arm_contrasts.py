@@ -43,6 +43,8 @@ from colonymind.feedback import TypeFeedbackStore
 from colonymind.initiatives.store import InitiativeStore
 from colonymind.mind import Mind
 from colonymind.mind.consolidate import RELATION_TASK, TASK_DIGEST, TASK_EPISODE, TASK_NARRATIVE
+from colonymind.mind.lessons import LESSON_TASK
+from colonymind.pages.night import TASK as TASK_PAGE
 from colonymind.qualification import paired_body
 from colonymind.qualification.native_memory_worker import mind_clock, mind_section
 from colonymind.self_model.expectations import ExpectationEngine, ExpectationStore
@@ -105,6 +107,10 @@ class EpisodeModel:
             ids = list(dict.fromkeys(UUID.findall(prompt)))
             answer = {"lines": [{"text": "I sent the owner the reminder they asked for", "cites": [ident]}
                                 for ident in ids[:2]]}
+        elif task == TASK_PAGE:
+            answer = {"lines": []}  # No page additions in these scenarios.
+        elif task == LESSON_TASK:
+            answer = {"verdicts": [], "ops": []}
         elif task == TASK_EPISODE:
             said = [line[len("They said: "):] for line in prompt.splitlines() if line.startswith("They said: ")]
             answer = {"summary": f"{SUMMARY} " + " ".join(said)[:600]}

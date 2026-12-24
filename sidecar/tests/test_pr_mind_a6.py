@@ -91,7 +91,7 @@ def test_state_shows_last_ideas_refresh(fx):
 
 
 async def test_evidence_failure_also_records_retry_state(env, monkeypatch):
-    def unavailable(now):
+    def unavailable(now, *, batch=None, connectors_only=False):
         raise RuntimeError('synthetic evidence failure')
     monkeypatch.setattr(env.ideas, 'evidence', unavailable)
     assert await env.ideas.refresh(env.clock[0], 0) == []

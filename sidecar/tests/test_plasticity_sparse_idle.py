@@ -68,8 +68,31 @@ BASE_BYTES = {
 }
 
 
+# Pairing the loss difference before averaging prevents spurious gains on
+# identical controls. The first two nights have no shuffled-control comparison.
+PAIRED_BYTES = BASE_BYTES['mind-1'][:2] + (
+    'd7f10c6959741ca39ec8fec6a00136522974a3016ee9ae03d81f1155d4311466',
+    'fec7d5b01a9e789397a2253ecf002ee5138193bf1bc97e9e45ff93139f6dda6f',
+)
+
+
+def test_mind1_preserves_recorded_bytes_with_original_control_arithmetic(tmp_path, monkeypatch):
+    # Replay the original compatibility contract independently. Only the order of
+    # these two arithmetic operations differs from today's production learner.
+    def original_gain(controls, loss):
+        return controls.mean(axis=0) - loss
+
+    monkeypatch.setattr(reply_timing, 'paired_control_gains', original_gain)
+    replay(tmp_path, monkeypatch, reply_timing, 'mind-1', BASE_BYTES['mind-1'])
+
+
 @pytest.mark.parametrize('module,name', [(service_health, 'health-4'), (reply_timing, 'mind-1')])
 def test_health4_and_mind1_match_recorded_base_bytes(tmp_path, monkeypatch, module, name):
+    expected = PAIRED_BYTES if module is reply_timing else BASE_BYTES[name]
+    replay(tmp_path, monkeypatch, module, name, expected)
+
+
+def replay(tmp_path, monkeypatch, module, name, expected):
     service = create(tmp_path, module, name)
     driver = service.loaded[name].driver
     assert 'minimum_labels' not in type(driver).__dict__
@@ -116,7 +139,7 @@ def test_health4_and_mind1_match_recorded_base_bytes(tmp_path, monkeypatch, modu
             assert verdicts[0]['result'] != 'error'
             actual = hashlib.sha256(_io.canonical({'files': snapshot(service), 'proposals': proposals,
                                                    'gates': reports, 'verdicts': verdicts})).hexdigest()
-            assert actual == BASE_BYTES[name][night], (name, night)
+            assert actual == expected[night], (name, night)
     finally:
         service.close()
 
