@@ -22,6 +22,10 @@ What ColonyMind does, the evidence against stock Hermes and what is not yet demo
 
 ## Install
 
+**Hermes 1.1.0 requires ColonyMind 1.2.0 or later.** If the index only has ColonyMind 1.1.x,
+[install both packages from source](https://github.com/Aevonix/ColonyMind/blob/main/docs/INSTALL.md#install-from-source).
+Once a compatible release is on your index, run
+
 ```bash
 uv tool install --python 3.12 colonymind && colonymind init && hermes gateway restart
 ```

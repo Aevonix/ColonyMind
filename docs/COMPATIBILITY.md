@@ -16,9 +16,12 @@ Hermes 0.21.3 is the oldest supported host for installation, the first loop and 
 Python 3.11 to 3.13. The session archive requires Hermes 0.21.7 or newer; its second-interpreter tests use Python
 3.14. The installer and standalone adapter jobs cover Hermes 0.23.1 and 1.1.0.
 
-On Hermes 0.23.1 one run of
-it, made as the hosted job makes it (Python 3.14, without the sidecar), passed 1714 of its tests, failed none and
-skipped 160; the job's skip accounting found each skip to be a test marked for something that job leaves out.
+The [official installer matrix](https://github.com/Aevonix/ColonyMind/actions/runs/51647146285)
+passed on both 1.1.0 and 0.23.1 with the 1.2.0 wheels. It uses a scripted local model for recall and
+the first task loop. On Python 3.14.6, the standalone adapter suite passed 1,799 tests on each of
+Hermes 0.21.7, 0.23.1 and 1.1.0. On each host 160 tests required other components and were skipped,
+and one latency check had a documented expected failure.
+
 Hermes 0.23.1 has one vault tool, `browser_vault`, with the fill as one of its actions; Hermes 0.21.7 has five,
 `browser_vault_fill` among them. The mind reads the one tool as the older tool of its action, so a vault call has
 the same effect, the same deny entry and the same grant name on both, and the owner's yes to a payment fill

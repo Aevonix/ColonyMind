@@ -27,7 +27,7 @@ sessions and channels, tracks promises and people, and acts when needed, inside 
 budgets and quiet hours. It joins stock
 Hermes as a plugin and memory provider, with no fork and no patches: Hermes stays the body, ColonyMind is the mind.
 
-**Status:** research software, release 1.1.0. Hermes 0.21.3 is the supported floor for install, the first loop and
+**Status:** research software. This source tree builds ColonyMind 1.2.0. Hermes 0.21.3 is the supported floor for install, the first loop and
 the container on Python 3.11 to 3.13; session archives need Hermes 0.21.7 or newer. A capability is
 claimed only once it is measured against stock Hermes. Proto-AGI is the project's [research goal](#research-mission),
 not a claim about this release.
@@ -88,9 +88,14 @@ You need Python 3.11 to 3.13 for the sidecar (3.12 recommended), stock Hermes wi
 OpenAI-compatible chat endpoint, which Hermes already has. From Hermes 0.21.7 on, install Hermes and the adapter
 on Python 3.14, in a separate environment from the sidecar.
 ColonyMind 1.2 supports **Hermes 1.1.0** and Hermes 0.21.3 through 0.23.x.
-See [compatibility](docs/COMPATIBILITY.md) for the version check and [source installation](docs/INSTALL.md#install-from-source)
-if your package index still offers ColonyMind 1.1.x.
-No fork, no patches, no graph database, no extra key.
+See [compatibility](docs/COMPATIBILITY.md) for the version check.
+
+> [!IMPORTANT]
+> **Using Hermes 1.1.0?** You need ColonyMind 1.2.0 or later. If PyPI still lists ColonyMind 1.1.x,
+> [build and install both wheels from GitHub](docs/INSTALL.md#install-from-source).
+> Follow those steps for updates and local embeddings too.
+
+For a compatible release on your package index, run
 
 ```bash
 uv tool install --python 3.12 colonymind

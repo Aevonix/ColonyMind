@@ -14,6 +14,9 @@ can stay on their current host.
 
 ### Upgrading
 
+If your package index still offers ColonyMind 1.1.x, [build and upgrade from source](docs/INSTALL.md#install-from-source).
+Once both 1.2.0 packages are available, use the normal update commands.
+
     uv tool upgrade colonymind
     colonymind upgrade
     hermes gateway restart

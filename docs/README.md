@@ -48,6 +48,7 @@ commands; the [changelog](../CHANGELOG.md) says what each release changed.
 
 ## Memory
 
+- [Shared procedures](group-procedures.md) covers room-specific briefs, expiry and reusable techniques.
 - [Memory quality](MEMORY-QUALITY.md): what is kept, the one assertion extractor, and what makes a memory
   useful.
 - [Hybrid recall and calibrated abstention](RECALL-HYBRID.md): keyword and semantic search, the reranker, the
@@ -106,6 +107,7 @@ commands; the [changelog](../CHANGELOG.md) says what each release changed.
 
 ## Measurement
 
+- [Capability trials](CAPABILITY-TRIALS.md) explains paired comparisons, scoring and when to reject a change.
 - [The paired benchmark](PAIRED-AGENT-BENCHMARK.md): stock Hermes against Hermes with ColonyMind on the same
   scenarios, one faculty at a time.
 - [Frozen workflows](FROZEN-WORKFLOWS.md): work that has to survive session boundaries, corrections and

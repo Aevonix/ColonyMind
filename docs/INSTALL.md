@@ -60,7 +60,9 @@ configured without it. A dependency conflict among Hermes' own packages is a
 warning in `colonymind doctor`; one that involves the adapter fails the check.
 See [compatibility](COMPATIBILITY.md).
 
-Then ColonyMind itself:
+**For Hermes 1.1.0, check the ColonyMind version first.** If your index only has ColonyMind 1.1.x,
+[install the 1.2.0 wheels from source](#install-from-source). The index commands below would
+install an older adapter. For a compatible release on your package index, run
 
 ```bash
 uv tool install --python 3.12 colonymind
@@ -443,6 +445,9 @@ ColonyMind replaces the provider you use now rather than running beside it.
 
 ## Update
 
+If you built from source and your package index still lists an older release, use the
+[source upgrade steps](#install-from-source). For an indexed release, run
+
 ```bash
 uv tool upgrade colonymind        # or: pipx upgrade colonymind
 colonymind upgrade
@@ -764,15 +769,36 @@ them.
 
 ## Install from source
 
-Use a clean checkout to build the sidecar and adapter together. With Hermes on `PATH`, run
-the following from the ColonyMind repository root. Use a fresh environment for the build.
+With `hermes` and `uv` on `PATH`, start in a directory where you can create a clean checkout.
+Build the sidecar and adapter together. If you already cloned this version, start at the first build command.
 
 ```bash
+git clone --depth 1 https://github.com/Aevonix/ColonyMind.git
+cd ColonyMind
 uv build --wheel --python 3.12 --out-dir dist .
 uv build --wheel --python 3.12 --out-dir dist ./sidecar
+```
+
+For a new installation, run
+
+```bash
 uv tool install --python 3.12 ./dist/colonymind-1.2.0-*.whl
 colonymind init --adapter-source ./dist/colonymind_hermes-1.2.0-*.whl
 colonymind doctor
 ```
 
-Restart the Hermes gateway when it is idle. Keep the matching wheels for another Hermes home.
+For an existing `uv` installation, wait until the gateway is idle and use the [upgrade procedure](#update)
+with those wheels. This keeps your instance settings and backs up the stores before migrations.
+
+```bash
+uv tool install --force --python 3.12 ./dist/colonymind-1.2.0-*.whl
+colonymind upgrade --adapter-source ./dist/colonymind_hermes-1.2.0-*.whl
+colonymind doctor
+```
+
+For local embeddings, replace the `uv tool install` command in either sequence with
+`uv tool install --force --python 3.12 --find-links ./dist 'colonymind[vectors]==1.2.0'`.
+This keeps the extra on the same version even if the index only offers an older release.
+
+After installation or upgrade, run `hermes gateway restart` when idle.
+Keep the matching wheels for another Hermes home.

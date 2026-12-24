@@ -17,6 +17,10 @@ environment of its own. No fork, no patches, no graph database, no extra key.
 You need Python 3.11 to 3.13 (3.12 recommended), a stock Hermes install (1.1.0 or 0.21.3 through 0.23.x) whose
 `hermes` executable is on `PATH`, and one OpenAI-compatible chat endpoint, which Hermes already has.
 
+For Hermes 1.1.0, use ColonyMind 1.2.0 or later. If the package index only lists ColonyMind 1.1.x,
+[install from source](https://github.com/Aevonix/ColonyMind/blob/main/docs/INSTALL.md#install-from-source).
+With a compatible version in the index, run
+
 ```bash
 uv tool install --python 3.12 colonymind
 colonymind init
